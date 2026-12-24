@@ -186,7 +186,8 @@
       <details style="margin-top:10px"><summary class="muted" style="cursor:pointer;font-size:12px">高级：手动 access_token（调试用）</summary>
         <div class="field" style="margin-top:8px"><label>access_token（填写后优先于管理账号）</label><input id="t-token" placeholder="留空=使用管理账号的 OAuth token" /></div>
       </details>
-      <div id="team-meta" class="muted" style="margin-top:10px;font-size:12px"></div>
+      <div class="muted" style="margin-top:8px;font-size:12px">需要 workspace owner/admin 的 Cookie 或 accessToken（普通成员无邀请/踢人权限）。没有账号授权也可以直接「导入母号」。</div>
+      <div id="team-meta" class="muted" style="margin-top:8px;font-size:12px"></div>
     </div>
 
     <div class="card">
@@ -642,12 +643,13 @@ $("#team-refresh").onclick = async () => { await loadTeamSnapshot(); await loadT
 $("#team-import").onclick = () => {
   openModal(`<h3>导入母号（Cookie / access_token）</h3>
     <div class="muted" style="font-size:12px;line-height:1.7;margin-bottom:10px">
-      支持直接粘贴 chatgpt.com 的 Cookie 字符串、DevTools/EditThisCookie 导出的 JSON、或
-      浏览器里 <code>https://chatgpt.com/api/auth/session</code> 返回的 accessToken。<br>
-      Cookie 只保存在本机数据库，用于换取/刷新母号 access_token。
+      支持直接粘贴 chatgpt.com 的 Cookie 字符串（含 <code>__Secure-next-auth.session-token=...</code>）、
+      只粘贴该 Cookie 的值、EditThisCookie 导出的 JSON，或 <code>https://chatgpt.com/api/auth/session</code>
+      返回的 accessToken。<br>
+      必须是 workspace 的 owner/admin 账号；Cookie 只保存在本机数据库，用于换取/刷新母号 access_token。
     </div>
     <div class="field"><label>Cookie 或 access_token</label>
-      <textarea id="imp-text" style="min-height:110px" placeholder="__Secure-next-auth.session-token=...; 或 eyJhbGciOi..."></textarea></div>
+      <textarea id="imp-text" style="min-height:110px" placeholder="__Secure-next-auth.session-token=...; 或直接粘贴 Cookie 值 / accessToken"></textarea></div>
     <div class="row" style="margin-top:10px">
       <div class="field"><label>workspace_id（可选，默认从会话读取）</label><input id="imp-ws" placeholder="留空自动"></div>
       <div class="field"><label>名称（可选）</label><input id="imp-name" placeholder="例如 母号 Michael"></div>
@@ -661,7 +663,8 @@ $("#team-import").onclick = () => {
   const payload = () => {
     const text = $("#imp-text").value.trim();
     const body = { workspace_id: $("#imp-ws").value.trim(), name: $("#imp-name").value.trim() };
-    if (text.startsWith("eyJ")) body.access_token = text; else body.cookie = text;
+    if (text.startsWith("eyJ") && text.split(".").length === 3) body.access_token = text;
+    else body.cookie = text;
     return body;
   };
   const show = (r) => { $("#imp-result").innerHTML = `<span style="color:var(--green)">✓ 成功</span> 母号: <b>${esc(r.email || "-")}</b> · plan=${esc(r.plan_type || "-")} · workspace=${esc(r.workspace_id || "-")}`; };

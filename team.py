@@ -216,6 +216,9 @@ def normalize_cookie(text: str) -> str:
             if "cookie" in data and isinstance(data["cookie"], str):
                 return normalize_cookie(data["cookie"])
             return "; ".join(f"{k}={v}" for k, v in data.items())
+    # 只粘贴了 session token 的值（JWE，5 段）→ 自动补 cookie 名
+    if "=" not in raw and raw.startswith("eyJ") and len(raw.split(".")) >= 5:
+        return "__Secure-next-auth.session-token=" + raw
     # 去掉可能的 "Cookie:" 前缀和换行
     lines = [ln.strip() for ln in raw.replace("\r", "").split("\n") if ln.strip()]
     if raw.lower().startswith("cookie:"):
