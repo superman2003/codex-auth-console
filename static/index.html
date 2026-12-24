@@ -3,88 +3,200 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="Codex 协议授权控制台：纯协议完成 ChatGPT/Codex OAuth 授权、Team 成员邀请与席位轮换调度。" />
 <title>Codex 协议授权控制台</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-  :root {
-    --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --border: #2a2f3a;
-    --text: #e6e8ec; --muted: #8b93a3; --accent: #4f8cff; --green: #2ecc71;
-    --red: #ff5c5c; --yellow: #f5c542;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }
-  header { display: flex; align-items: center; gap: 16px; padding: 14px 22px; border-bottom: 1px solid var(--border); background: var(--panel); }
-  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
-  header .sub { color: var(--muted); font-size: 12px; }
-  .tabs { display: flex; gap: 4px; margin-left: auto; }
-  .tabs button { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; }
-  .tabs button.active { background: var(--panel2); color: var(--text); border-color: var(--border); }
-  main { padding: 20px 22px; max-width: 1400px; margin: 0 auto; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 18px; }
-  .card h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
-  .field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 180px; }
-  .field label { font-size: 12px; color: var(--muted); }
-  input, select, textarea { background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: 13px; outline: none; width: 100%; }
-  input:focus, select:focus { border-color: var(--accent); }
-  textarea { font-family: Consolas, monospace; min-height: 110px; }
-  button.btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 9px 16px; font-size: 13px; cursor: pointer; white-space: nowrap; }
-  button.btn:hover { filter: brightness(1.1); }
-  button.btn:disabled { opacity: .5; cursor: not-allowed; }
-  button.btn.ghost { background: var(--panel2); border: 1px solid var(--border); color: var(--text); }
-  button.btn.danger { background: #3a2020; border: 1px solid #5a2a2a; color: var(--red); }
-  button.btn.sm { padding: 4px 10px; font-size: 12px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-  th { color: var(--muted); font-weight: 500; font-size: 12px; }
-  tr:hover td { background: rgba(255,255,255,.02); }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 20px; font-size: 11px; }
-  .b-pending { background: #2a2f3a; color: var(--muted); }
-  .b-running { background: #2b3a5a; color: #8ab4ff; }
-  .b-success { background: #1e3a2a; color: var(--green); }
-  .b-failed { background: #3a2020; color: var(--red); }
-  .b-queued { background: #2a2f3a; color: var(--muted); }
-  .mono { font-family: Consolas, monospace; font-size: 12px; }
-  .muted { color: var(--muted); }
-  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-  .logview { background: #0b0d11; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; max-height: 420px; overflow: auto; line-height: 1.55; }
-  .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 50; }
-  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: min(900px, 92vw); max-height: 88vh; overflow: auto; padding: 18px 20px; }
-  .modal h3 { margin: 0 0 12px; font-size: 15px; }
-  .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 13px; margin-bottom: 12px; }
-  .kv .k { color: var(--muted); }
-  .tok { word-break: break-all; background: var(--panel2); border-radius: 6px; padding: 8px; font-family: Consolas, monospace; font-size: 11px; max-height: 120px; overflow: auto; }
-  .toast { position: fixed; right: 20px; bottom: 20px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; font-size: 13px; display: none; z-index: 100; }
-  .hidden { display: none !important; }
-  .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
-  .toolbar .spacer { flex: 1; }
+/* Hallmark · redesign: full · scope: app · theme: Almanac (dealt 2/3) · genre: editorial · shape: app screen
+ * pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: E, dense bilingual console risks mixed texture; Latin/figures carry the register voice, CJK falls to YaHei
+ * built: the project · v2.0.0
+ * dismissed F2 · "http://..."与"session-token=..."是协议格式占位符，非散文省略号 */
+:root {
+  --color-paper: oklch(84% 0.012 245); --color-paper-2: oklch(81% 0.012 245); --color-paper-3: oklch(77% 0.012 245);
+  --color-sheet: oklch(93.5% 0.008 245); --color-sheet-2: oklch(90% 0.009 245);
+  --color-ink: oklch(16% 0.020 245); --color-ink-2: oklch(24% 0.018 245); --color-muted: oklch(38% 0.016 245);
+  --color-rule: oklch(73% 0.013 240); --color-rule-2: oklch(32% 0.018 240);
+  --color-accent: oklch(45% 0.180 350); --color-accent-2: oklch(37% 0.160 350); --color-accent-ink: oklch(97% 0.006 245);
+  --color-focus: oklch(46% 0.190 350);
+  --color-error: oklch(42% 0.170 25); --color-ok: oklch(40% 0.120 160); --color-warn: oklch(48% 0.120 80);
+  --font-display: "Hanken Grotesk", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Newsreader", "Microsoft YaHei", ui-serif, Georgia, serif;
+  --font-outlier: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  --radius-pill: 2px; --rule-hair: 1px; --rule-bar: 2px;
+  --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px;
+  --dur-micro: 120ms; --dur-short: 220ms;
+  --color-selection: oklch(45% 0.18 350 / 0.22);
+  --color-danger-bg: oklch(42% 0.17 25 / 0.08);
+  --color-overlay: oklch(16% 0.02 245 / 0.5);
+  --color-run-bg: oklch(88% 0.03 245); --color-run-ink: oklch(35% 0.09 245); --color-run-bd: oklch(70% 0.04 245);
+  --color-ok-bg: oklch(88% 0.045 160); --color-ok-bd: oklch(72% 0.06 160);
+  --color-err-bg: oklch(90% 0.03 25); --color-err-bd: oklch(75% 0.06 25);
+  --color-inv-bg: oklch(90% 0.035 80); --color-inv-ink: oklch(42% 0.1 80); --color-inv-bd: oklch(76% 0.05 80);
+  /* 兼容 JS 模板里的语义色别名 */
+  --red: var(--color-error); --green: var(--color-ok); --yellow: var(--color-warn); --muted: var(--color-muted);
+}
+* { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+body {
+  margin: 0; background: var(--color-paper); color: var(--color-ink-2);
+  font-family: var(--font-body); font-size: 15px; line-height: 1.5;
+  font-synthesis: none; text-wrap: pretty;
+}
+::selection { background: var(--color-selection); }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 600; color: var(--color-ink); letter-spacing: -0.02em; line-height: 1.15; text-wrap: balance; overflow-wrap: break-word; min-width: 0; }
+:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+a { color: var(--color-ink); text-decoration-color: var(--color-accent); text-underline-offset: 0.15em; }
+a:hover { text-decoration-thickness: 2px; }
+
+/* ---------- chrome ---------- */
+header {
+  display: flex; align-items: baseline; gap: var(--space-lg); flex-wrap: wrap;
+  padding: var(--space-sm) var(--space-lg) 0; max-width: 1360px; margin: 0 auto;
+}
+.wordmark { font-family: var(--font-display); font-weight: 600; font-size: 19px; letter-spacing: -0.02em; color: var(--color-ink); }
+.wordmark .en { color: var(--color-accent); }
+header .sub { font-family: var(--font-outlier); font-size: 11px; color: var(--color-muted); margin-top: 2px; }
+.tabs { display: flex; gap: 2px; margin-left: auto; overflow-x: auto; }
+.tabs button {
+  appearance: none; background: transparent; border: none; border-bottom: 2px solid transparent;
+  font-family: var(--font-display); font-weight: 500; font-size: 13.5px; color: var(--color-muted);
+  padding: var(--space-xs) var(--space-sm); cursor: pointer; white-space: nowrap;
+  transition: color var(--dur-micro), border-color var(--dur-micro);
+}
+.tabs button:hover { color: var(--color-ink); }
+.tabs button.active { color: var(--color-ink); border-bottom-color: var(--color-accent); }
+.headrule { max-width: 1360px; margin: var(--space-sm) auto 0; border-bottom: var(--rule-bar) solid var(--color-ink); }
+
+main { max-width: 1360px; margin: var(--space-md) auto var(--space-2xl); padding: 0 var(--space-lg); }
+.sheet { background: var(--color-sheet); border-top: var(--rule-bar) solid var(--color-ink); padding: var(--space-lg) var(--space-lg) var(--space-xl); }
+.blk + .blk { margin-top: var(--space-lg); padding-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
+.blk h2 { margin: 0 0 var(--space-sm); font-size: 17px; }
+.blkhead { display: flex; align-items: baseline; gap: var(--space-sm); flex-wrap: wrap; margin-bottom: var(--space-sm); }
+.blkhead h2 { margin: 0; }
+.blkhead .spacer { flex: 1; }
+
+/* ---------- forms ---------- */
+.row { display: flex; gap: var(--space-sm); flex-wrap: wrap; align-items: flex-end; }
+.field { display: flex; flex-direction: column; gap: var(--space-2xs); flex: 1 1 180px; min-width: 0; }
+.field label, label.lbl { font-family: var(--font-body); font-weight: 500; font-size: 12.5px; color: var(--color-muted); }
+input, select, textarea {
+  background: var(--color-sheet); border: 1px solid var(--color-muted); color: var(--color-ink);
+  border-radius: 0; padding: 0 var(--space-xs); font-size: 13.5px; font-family: var(--font-body);
+  height: 34px; outline: 2px solid transparent; outline-offset: -3px; width: 100%;
+  transition: background-color var(--dur-micro);
+}
+input:hover, select:hover, textarea:hover { background: var(--color-sheet-2); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline-color: var(--color-focus); }
+input:disabled, select:disabled, textarea:disabled { opacity: 0.55; cursor: not-allowed; }
+textarea { font-family: var(--font-outlier); font-size: 12.5px; min-height: 110px; padding: var(--space-xs); resize: vertical; height: auto; }
+input[type="checkbox"] { width: auto; height: auto; accent-color: var(--color-accent); }
+.chk-label { display: flex; gap: var(--space-2xs); align-items: center; padding-bottom: var(--space-xs); font-size: 12.5px; color: var(--color-muted); white-space: nowrap; font-family: var(--font-body); }
+::placeholder { color: var(--color-muted); opacity: 0.75; }
+
+/* ---------- controls ---------- */
+button.btn {
+  appearance: none; border: 1px solid var(--color-ink); background: transparent; color: var(--color-ink);
+  border-radius: var(--radius-pill); padding: 0 var(--space-md); height: 34px; cursor: pointer; white-space: nowrap;
+  font-family: var(--font-display); font-weight: 500; font-size: 13px; line-height: 1;
+  transition: background-color var(--dur-micro), color var(--dur-micro), transform var(--dur-micro);
+}
+button.btn:hover { background: var(--color-sheet-2); }
+button.btn:active { transform: translateY(1px); }
+button.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+button.btn:not(.ghost):not(.danger) { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-ink); }
+button.btn:not(.ghost):not(.danger):hover { background: var(--color-accent-2); border-color: var(--color-accent-2); }
+button.btn.ghost { border-color: var(--color-rule-2); }
+button.btn.danger { border-color: var(--color-error); color: var(--color-error); }
+button.btn.danger:hover { background: var(--color-danger-bg); }
+button.btn.sm { height: 28px; padding: 0 var(--space-xs); font-size: 12px; }
+.actions { display: flex; gap: var(--space-xs); flex-wrap: wrap; }
+td .actions { flex-wrap: nowrap; }
+.toolbar { display: flex; gap: var(--space-xs); align-items: center; margin-bottom: var(--space-sm); flex-wrap: wrap; }
+.toolbar .spacer { flex: 1; }
+.toolbar h2 { margin: 0; font-size: 17px; }
+
+/* ---------- tables ---------- */
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+thead th {
+  font-family: var(--font-body); font-weight: 500; font-size: 12.5px; color: var(--color-muted);
+  text-align: left; padding: var(--space-xs) var(--space-xs); border-bottom: var(--rule-bar) solid var(--color-rule-2); white-space: nowrap;
+}
+td { padding: var(--space-xs); border-top: var(--rule-hair) solid var(--color-rule); vertical-align: middle; }
+tbody tr:first-child td { border-top: none; }
+tbody tr:hover td { background: var(--color-sheet-2); }
+td { overflow-wrap: break-word; }
+.mono { font-family: var(--font-outlier); font-variant-numeric: tabular-nums; font-size: 12px; }
+.muted { color: var(--color-muted); }
+
+/* ---------- badges ---------- */
+.badge { display: inline-block; padding: 0 var(--space-xs); border-radius: var(--radius-pill); font-family: var(--font-display); font-weight: 500; font-size: 11.5px; border: 1px solid transparent; }
+.b-pending, .b-queued { background: var(--color-paper-2); color: var(--color-muted); border-color: var(--color-rule); }
+.b-running { background: var(--color-run-bg); color: var(--color-run-ink); border-color: var(--color-run-bd); }
+.b-success, .b-active { background: var(--color-ok-bg); color: var(--color-ok); border-color: var(--color-ok-bd); }
+.b-failed, .b-error { background: var(--color-err-bg); color: var(--color-error); border-color: var(--color-err-bd); }
+.b-invited { background: var(--color-inv-bg); color: var(--color-inv-ink); border-color: var(--color-inv-bd); }
+.b-kicked, .b-canceled, .b-expire { background: var(--color-paper-2); color: var(--color-muted); border-color: var(--color-rule); }
+
+/* ---------- data displays ---------- */
+.logview {
+  background: var(--color-ink); color: var(--color-sheet); border: none; border-top: var(--rule-bar) solid var(--color-accent);
+  padding: var(--space-sm); font-family: var(--font-outlier); font-size: 12px; white-space: pre-wrap;
+  max-height: 420px; overflow: auto; line-height: 1.55;
+}
+.tok { word-break: break-all; background: var(--color-paper-2); padding: var(--space-xs); font-family: var(--font-outlier); font-size: 11.5px; max-height: 120px; overflow: auto; }
+.kv { display: grid; grid-template-columns: 170px 1fr; gap: var(--space-2xs) var(--space-sm); font-size: 13.5px; margin-bottom: var(--space-sm); }
+.kv .k { color: var(--color-muted); font-weight: 500; font-size: 12.5px; }
+code { font-family: var(--font-outlier); font-size: 0.92em; background: var(--color-paper-2); padding: 0 var(--space-2xs); }
+
+/* ---------- overlay ---------- */
+.modal-mask { position: fixed; inset: 0; background: var(--color-overlay); display: none; align-items: center; justify-content: center; z-index: 400; }
+.modal { background: var(--color-sheet); border-top: var(--rule-bar) solid var(--color-ink); width: min(900px, 92vw); max-height: 88vh; overflow: auto; padding: var(--space-md) var(--space-lg) var(--space-lg); }
+.modal h3 { margin: 0 0 var(--space-sm); font-size: 16px; }
+.toast {
+  position: fixed; right: var(--space-lg); bottom: var(--space-lg); background: var(--color-ink); color: var(--color-sheet);
+  border: 1px solid var(--color-rule-2); padding: var(--space-sm) var(--space-md); font-size: 13.5px; display: none; z-index: 500;
+  font-family: var(--font-display); font-weight: 500; max-width: 70vw;
+}
+.hidden { display: none !important; }
+details summary { cursor: pointer; font-size: 12.5px; color: var(--color-muted); font-weight: 500; }
+
+[hidden] { display: none !important; }
+html { scrollbar-color: var(--color-rule-2) var(--color-paper-2); }
+input, textarea, select { caret-color: var(--color-accent); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; }
+}
 </style>
 </head>
 <body>
 <header>
   <div>
-    <h1>Codex 协议授权控制台</h1>
+    <div class="wordmark">Codex <span class="en">协议授权控制台</span></div>
     <div class="sub">authorize → 邮箱 → 密码 → TOTP → workspace → oauth/token</div>
   </div>
-  <div class="tabs">
-    <button data-tab="accounts" class="active">账号授权</button>
-    <button data-tab="quick">快速登录</button>
-    <button data-tab="team">Team 控制台</button>
-    <button data-tab="jobs">任务日志</button>
-    <button data-tab="export">导出 / 刷新</button>
-  </div>
+  <nav class="tabs">
+    <button data-tab="accounts" class="active" type="button">账号授权</button>
+    <button data-tab="quick" type="button">快速登录</button>
+    <button data-tab="team" type="button">Team 控制台</button>
+    <button data-tab="jobs" type="button">任务日志</button>
+    <button data-tab="export" type="button">导出 / 刷新</button>
+  </nav>
 </header>
+<div class="headrule"></div>
 
 <main>
   <!-- 账号授权 -->
-  <section id="tab-accounts">
-    <div class="card">
-      <h2>添加账号</h2>
+  <section id="tab-accounts" class="sheet">
+    <div class="blk">
+      <div class="blkhead"><h2>添加账号</h2></div>
       <div class="row">
         <div class="field"><label>邮箱</label><input id="f-email" placeholder="name@example.com" /></div>
-        <div class="field"><label>密码</label><input id="f-password" type="password" placeholder="密码" /></div>
+        <div class="field"><label>密码</label><input id="f-password" type="password" placeholder="密码" autocomplete="off" /></div>
         <div class="field"><label>2FA secret (base32)</label><input id="f-totp" placeholder="例如 JBSWY3DPEHPK3PXP" /></div>
         <div class="field"><label>代理（留空=默认）</label><input id="f-proxy" placeholder="留空=使用默认代理" /></div>
-        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="f-rotate" style="width:auto"> 轮换sid</label>
+        <label class="chk-label"><input type="checkbox" id="f-rotate"> 轮换sid</label>
         <div class="field" style="flex:0 0 170px"><label>Workspace</label>
           <select id="f-ws">
             <option value="auto" selected>自动 (优先 team)</option>
@@ -92,80 +204,80 @@
             <option value="personal">personal</option>
           </select>
         </div>
-        <button class="btn" id="btn-add">添加</button>
-        <button class="btn ghost" id="btn-batch-input">批量导入</button>
+        <button class="btn" id="btn-add" type="button">添加</button>
+        <button class="btn ghost" id="btn-batch-input" type="button">批量导入</button>
       </div>
       <div id="batch-box" class="hidden" style="margin-top:12px">
         <div class="field"><label>每行一个：邮箱----密码----2FAsecret [----proxy]（proxy 留空则用默认代理）</label>
           <textarea id="batch-text" placeholder="a@example.com----password----TOTPSECRET"></textarea></div>
-        <div style="margin-top:8px"><button class="btn" id="btn-batch-add">解析并添加</button></div>
+        <div style="margin-top:8px"><button class="btn" id="btn-batch-add" type="button">解析并添加</button></div>
       </div>
     </div>
 
-    <div class="card">
-      <h2>代理设置</h2>
+    <div class="blk">
+      <div class="blkhead"><h2>代理设置</h2></div>
       <div class="row">
         <div class="field" style="flex:1 1 320px"><label>上游代理（支持 host:port:user:pass / user:pass@host:port / http://... / socks5://...）</label>
           <input id="px-input" placeholder="proxy.example.com:3010:user-region-US-sid-xxxx:pass；留空=auto（自动检测本地代理）" /></div>
         <div class="field" style="flex:0 0 150px"><label>本地中转</label>
           <select id="px-local"><option value="auto" selected>自动探测本地代理</option><option value="direct">不经过本地代理</option></select></div>
-        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="px-rotate" style="width:auto"> 每次授权轮换 sid</label>
-        <button class="btn ghost" id="px-detect">检测本地代理</button>
-        <button class="btn" id="px-test">测试链路</button>
-        <button class="btn ghost" id="px-save-default">设为默认</button>
+        <label class="chk-label"><input type="checkbox" id="px-rotate"> 每次授权轮换 sid</label>
+        <button class="btn ghost" id="px-detect" type="button">检测本地代理</button>
+        <button class="btn" id="px-test" type="button">测试链路</button>
+        <button class="btn ghost" id="px-save-default" type="button">设为默认</button>
       </div>
-      <div id="px-result" class="muted" style="margin-top:10px;font-size:12px"></div>
+      <div id="px-result" class="muted" style="margin-top:10px;font-size:12.5px"></div>
     </div>
 
-    <div class="card">
+    <div class="blk">
       <div class="toolbar">
-        <h2 style="margin:0">账号列表</h2>
+        <h2>账号列表</h2>
         <span class="spacer"></span>
-        <button class="btn ghost sm" id="btn-refresh-accounts">刷新</button>
-        <button class="btn sm" id="btn-auth-selected">授权选中账号</button>
-        <button class="btn ghost sm" id="btn-auth-all">授权全部未成功</button>
+        <button class="btn ghost sm" id="btn-refresh-accounts" type="button">刷新</button>
+        <button class="btn sm" id="btn-auth-selected" type="button">授权选中账号</button>
+        <button class="btn ghost sm" id="btn-auth-all" type="button">授权全部未成功</button>
       </div>
       <table>
         <thead><tr>
-          <th style="width:28px"><input type="checkbox" id="chk-all" style="width:auto"></th>
+          <th style="width:28px"><input type="checkbox" id="chk-all"></th>
           <th>邮箱</th><th>状态</th><th>套餐 / 账号ID</th><th>过期时间</th><th>操作</th>
         </tr></thead>
-        <tbody id="accounts-body"><tr><td colspan="6" class="muted">加载中...</td></tr></tbody>
+        <tbody id="accounts-body"><tr><td colspan="6" class="muted">加载中…</td></tr></tbody>
       </table>
     </div>
   </section>
 
   <!-- 快速登录 -->
-  <section id="tab-quick" class="hidden">
-    <div class="card">
-      <h2>一键授权（不入库，直接返回 token）</h2>
+  <section id="tab-quick" class="sheet hidden">
+    <div class="blk">
+      <div class="blkhead"><h2>一键授权（不入库，直接返回 token）</h2></div>
       <div class="row">
         <div class="field"><label>邮箱</label><input id="q-email" placeholder="name@example.com" /></div>
-        <div class="field"><label>密码</label><input id="q-password" type="password" /></div>
+        <div class="field"><label>密码</label><input id="q-password" type="password" autocomplete="off" /></div>
         <div class="field"><label>2FA secret</label><input id="q-totp" /></div>
         <div class="field"><label>代理（留空=默认）</label><input id="q-proxy" placeholder="留空=使用默认代理" /></div>
-        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="q-rotate" style="width:auto"> 轮换sid</label>
+        <label class="chk-label"><input type="checkbox" id="q-rotate"> 轮换sid</label>
         <div class="field" style="flex:0 0 170px"><label>Workspace</label>
           <select id="q-ws"><option value="auto" selected>自动 (优先 team)</option><option value="team">team (organization)</option><option value="personal">personal</option></select>
         </div>
-        <button class="btn" id="btn-quick">开始授权</button>
+        <button class="btn" id="btn-quick" type="button">开始授权</button>
       </div>
       <div id="q-result" style="margin-top:14px"></div>
     </div>
   </section>
 
   <!-- Team 控制台 -->
-  <section id="tab-team" class="hidden">
-    <div class="card">
+  <section id="tab-team" class="sheet hidden">
+    <div class="blk">
       <div class="toolbar">
-        <h2 style="margin:0">团队配置</h2>
+        <h2>团队配置</h2>
         <span class="spacer"></span>
         <select id="team-select" style="width:260px"></select>
-        <button class="btn sm" id="team-import">导入母号</button>
-        <button class="btn ghost sm" id="team-refresh">刷新成员</button>
-        <button class="btn ghost sm" id="team-run">立即执行一次</button>
-        <button class="btn ghost sm" id="team-new">新建配置</button>
-        <button class="btn danger sm" id="team-del">删除配置</button>
+        <button class="btn sm" id="team-import" type="button">导入母号</button>
+        <button class="btn ghost sm" id="team-refresh" type="button">刷新成员</button>
+        <button class="btn ghost sm" id="team-run" type="button">立即执行一次</button>
+        <button class="btn ghost sm" id="team-new" type="button">新建配置</button>
+        <button class="btn danger sm" id="team-del" type="button">删除配置</button>
       </div>
       <div class="row" id="team-form">
         <div class="field" style="flex:0 0 220px"><label>管理账号（owner/admin）</label>
@@ -178,24 +290,24 @@
           <select id="t-seat"><option value="prolite">prolite（高级席位）</option><option value="default">default（标准席位）</option><option value="usage_based">usage_based（按量）</option></select></div>
         <div class="field" style="flex:0 0 120px"><label>席位有效期(小时)</label><input id="t-ttl" type="number" step="0.1" value="24"></div>
         <div class="field" style="flex:0 0 110px"><label>轮换席位数量</label><input id="t-limit" type="number" value="1"></div>
-        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="t-refill" checked style="width:auto"> 自动补位</label>
-        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="t-fromaccept" checked style="width:auto"> TTL 从接受开始</label>
-        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="t-enabled" checked style="width:auto"> 启用调度</label>
-        <button class="btn" id="team-save">保存</button>
+        <label class="chk-label"><input type="checkbox" id="t-refill" checked> 自动补位</label>
+        <label class="chk-label"><input type="checkbox" id="t-fromaccept" checked> TTL 从接受开始</label>
+        <label class="chk-label"><input type="checkbox" id="t-enabled" checked> 启用调度</label>
+        <button class="btn" id="team-save" type="button">保存</button>
       </div>
-      <details style="margin-top:10px"><summary class="muted" style="cursor:pointer;font-size:12px">高级：手动 access_token（调试用）</summary>
+      <details style="margin-top:10px"><summary>高级：手动 access_token（调试用）</summary>
         <div class="field" style="margin-top:8px"><label>access_token（填写后优先于管理账号）</label><input id="t-token" placeholder="留空=使用管理账号的 OAuth token" /></div>
       </details>
-      <div class="muted" style="margin-top:8px;font-size:12px">需要 workspace owner/admin 的 Cookie 或 accessToken（普通成员无邀请/踢人权限）。没有账号授权也可以直接「导入母号」。</div>
-      <div id="team-meta" class="muted" style="margin-top:8px;font-size:12px"></div>
+      <div class="muted" style="margin-top:8px;font-size:12.5px">需要 workspace owner/admin 的 Cookie 或 accessToken（普通成员无邀请/踢人权限）。没有账号授权也可以直接「导入母号」。</div>
+      <div id="team-meta" class="muted" style="margin-top:8px;font-size:12.5px"></div>
     </div>
 
-    <div class="card">
-      <h2>成员 / 邀请</h2>
+    <div class="blk">
+      <div class="blkhead"><h2>成员 / 邀请</h2></div>
       <div class="row" style="margin-bottom:10px">
         <div class="field" style="flex:1 1 420px"><label>邀请邮箱（每行一个）</label><textarea id="team-invite-emails" style="min-height:70px" placeholder="a@example.com&#10;b@example.com"></textarea></div>
         <div class="field" style="flex:0 0 160px"><label>TTL(小时，留空=配置值)</label><input id="team-invite-ttl" type="number" step="0.1"></div>
-        <button class="btn" id="team-invite-btn">立即邀请</button>
+        <button class="btn" id="team-invite-btn" type="button">立即邀请</button>
       </div>
       <table>
         <thead><tr><th>邮箱</th><th>类型</th><th>role / seat</th><th>加入/邀请时间</th><th>操作</th></tr></thead>
@@ -203,13 +315,13 @@
       </table>
     </div>
 
-    <div class="card">
-      <div class="toolbar"><h2 style="margin:0">席位轮换队列</h2><span class="spacer"></span>
-        <button class="btn ghost sm" id="team-queue-help">说明</button></div>
+    <div class="blk">
+      <div class="toolbar"><h2>席位轮换队列</h2><span class="spacer"></span>
+        <button class="btn ghost sm" id="team-queue-help" type="button">说明</button></div>
       <div class="row" style="margin-bottom:10px">
         <div class="field" style="flex:1 1 420px"><label>加入轮换队列（每行一个邮箱）</label><textarea id="team-queue-emails" style="min-height:70px" placeholder="每踢掉一个，就自动邀请队列里的下一个"></textarea></div>
         <div class="field" style="flex:0 0 160px"><label>延迟邀请(秒，可选)</label><input id="team-queue-delay" type="number" placeholder="0"></div>
-        <button class="btn" id="team-queue-btn">加入队列</button>
+        <button class="btn" id="team-queue-btn" type="button">加入队列</button>
       </div>
       <table>
         <thead><tr><th>ID</th><th>邮箱</th><th>状态</th><th>邀请时间</th><th>踢出时间</th><th>备注</th><th>操作</th></tr></thead>
@@ -217,50 +329,50 @@
       </table>
     </div>
 
-    <div class="card">
-      <div class="toolbar"><h2 style="margin:0">Team 日志</h2><span class="spacer"></span>
-        <button class="btn ghost sm" id="team-log-refresh">刷新</button>
-        <button class="btn danger sm" id="team-log-clear">清空</button></div>
+    <div class="blk">
+      <div class="toolbar"><h2>Team 日志</h2><span class="spacer"></span>
+        <button class="btn ghost sm" id="team-log-refresh" type="button">刷新</button>
+        <button class="btn danger sm" id="team-log-clear" type="button">清空</button></div>
       <div class="logview" id="team-log-view">暂无日志</div>
     </div>
   </section>
 
   <!-- 任务日志 -->
-  <section id="tab-jobs" class="hidden">
-    <div class="card">
+  <section id="tab-jobs" class="sheet hidden">
+    <div class="blk">
       <div class="toolbar">
-        <h2 style="margin:0">任务记录</h2>
+        <h2>任务记录</h2>
         <span class="spacer"></span>
-        <button class="btn ghost sm" id="btn-refresh-jobs">刷新</button>
+        <button class="btn ghost sm" id="btn-refresh-jobs" type="button">刷新</button>
       </div>
       <table>
         <thead><tr><th>#</th><th>邮箱</th><th>状态</th><th>消息</th><th>开始</th><th>结束</th><th></th></tr></thead>
         <tbody id="jobs-body"><tr><td colspan="7" class="muted">暂无任务</td></tr></tbody>
       </table>
     </div>
-    <div class="card">
-      <h2 id="log-title">实时日志</h2>
+    <div class="blk">
+      <div class="blkhead"><h2 id="log-title">实时日志</h2></div>
       <div class="logview" id="log-view">选择一个任务查看日志</div>
     </div>
   </section>
 
   <!-- 导出 / 刷新 -->
-  <section id="tab-export" class="hidden">
-    <div class="card">
-      <h2>导出 token（sub2api 可导入格式）</h2>
+  <section id="tab-export" class="sheet hidden">
+    <div class="blk">
+      <div class="blkhead"><h2>导出 token（sub2api 可导入格式）</h2></div>
       <div class="row">
         <div class="field"><label>账号 ID（逗号分隔，留空导出全部已成功账号）</label><input id="e-ids" placeholder="例如 1,2,3" /></div>
-        <button class="btn" id="btn-load-export">生成预览</button>
-        <button class="btn ghost" id="btn-download-export">下载 JSON</button>
+        <button class="btn" id="btn-load-export" type="button">生成预览</button>
+        <button class="btn ghost" id="btn-download-export" type="button">下载 JSON</button>
       </div>
       <textarea id="e-preview" style="margin-top:12px; min-height:260px" readonly></textarea>
     </div>
-    <div class="card">
-      <h2>刷新 refresh_token</h2>
+    <div class="blk">
+      <div class="blkhead"><h2>刷新 refresh_token</h2></div>
       <div class="row">
         <div class="field" style="flex:1 1 400px"><label>refresh_token</label><input id="r-token" /></div>
         <div class="field"><label>代理（留空=默认）</label><input id="r-proxy" placeholder="留空=使用默认代理" /></div>
-        <button class="btn" id="btn-refresh-token">刷新</button>
+        <button class="btn" id="btn-refresh-token" type="button">刷新</button>
       </div>
       <div id="r-result" style="margin-top:12px"></div>
     </div>
@@ -473,8 +585,8 @@ $("#btn-quick").onclick = async () => {
     proxy: effectiveProxy($("#q-proxy").value, $("#q-rotate").checked).proxy,
     rotate_sid: effectiveProxy($("#q-proxy").value, $("#q-rotate").checked).rotate_sid,
     prefer_workspace: $("#q-ws").value };
-  const btn = $("#btn-quick"); btn.disabled = true; btn.textContent = "授权中...";
-  $("#q-result").innerHTML = `<div class="muted">正在执行授权流程，请稍候...</div>`;
+  const btn = $("#btn-quick"); btn.disabled = true; btn.textContent = "授权中…";
+  $("#q-result").innerHTML = `<div class="muted">正在执行授权流程，请稍候…</div>`;
   try {
     const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await res.json();
@@ -670,7 +782,7 @@ $("#team-import").onclick = () => {
   };
   const show = (r) => { $("#imp-result").innerHTML = `<span style="color:var(--green)">✓ 成功</span> 母号: <b>${esc(r.email || "-")}</b> · plan=${esc(r.plan_type || "-")} · workspace=${esc(r.workspace_id || "-")}`; };
   $("#imp-test").onclick = async () => {
-    $("#imp-result").textContent = "测试中...";
+    $("#imp-result").textContent = "测试中…";
     try {
       const body = payload(); body.preview = true;
       const res = await fetch("/api/team/import", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
@@ -680,7 +792,7 @@ $("#team-import").onclick = () => {
     } catch (e) { $("#imp-result").innerHTML = `<span style="color:var(--red)">✗ ${esc(e.message)}</span>`; }
   };
   $("#imp-new").onclick = async () => {
-    $("#imp-result").textContent = "导入中...";
+    $("#imp-result").textContent = "导入中…";
     try {
       const r = await api("/api/team/import", { method: "POST", body: JSON.stringify(payload()) });
       currentTeamId = r.id; show(r); toast("已创建配置 #" + r.id);
@@ -689,7 +801,7 @@ $("#team-import").onclick = () => {
   };
   $("#imp-cur").onclick = async () => {
     if (!currentTeamId) return;
-    $("#imp-result").textContent = "导入中...";
+    $("#imp-result").textContent = "导入中…";
     try { const r = await api(`/api/team/${currentTeamId}/import`, { method: "POST", body: JSON.stringify(payload()) }); show(r); toast("已更新当前配置"); await loadTeamConfigs(true); }
     catch (e) { $("#imp-result").innerHTML = `<span style="color:var(--red)">✗ ${esc(e.message)}</span>`; }
   };
@@ -908,7 +1020,7 @@ function proxySpecFromInput() {
 }
 $("#px-input").addEventListener("input", () => { $("#px-input").dataset.dirty = "1"; });
 $("#px-detect").onclick = async () => {
-  $("#px-result").textContent = "检测中...";
+  $("#px-result").textContent = "检测中…";
   try {
     const d = await api("/api/proxy/detect?force=1");
     $("#px-result").innerHTML = d.found
@@ -918,7 +1030,7 @@ $("#px-detect").onclick = async () => {
 };
 $("#px-test").onclick = async () => {
   const spec = proxySpecFromInput();
-  $("#px-result").textContent = "测试中（经本地代理转发 + 访问 ipify / auth.openai.com）...";
+  $("#px-result").textContent = "测试中（经本地代理转发 + 访问 ipify / auth.openai.com）…";
   try {
     const r = await api("/api/proxy/test", { method: "POST", body: JSON.stringify({ proxy: spec, rotate_sid: $("#px-rotate").checked }) });
     $("#px-result").innerHTML = r.ok
