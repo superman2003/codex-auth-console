@@ -405,6 +405,24 @@ def close_api(api: TeamAPI) -> None:
             pass
 
 
+def _parse_iso_ts(s: str) -> int:
+    """把 ISO 时间（UTC，可能带毫秒/Z/偏移）转成 unix 时间戳；失败返回 0。"""
+    if not s:
+        return 0
+    try:
+        from datetime import datetime, timezone
+        t = s.strip().replace("Z", "+00:00")
+        # 去掉超过 6 位的微秒
+        import re
+        t = re.sub(r"(\.\d+)\d+", lambda m: m.group(1)[:7], t, count=1)
+        dt = datetime.fromisoformat(t)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 # --------------------------------------------------------------------------
 # 定时调度
 # --------------------------------------------------------------------------
@@ -467,12 +485,18 @@ class TeamScheduler:
             inv = invites_by_email.get(email)
             if u:
                 fields: dict[str, Any] = {"user_id": u.get("id", ""), "status": "active"}
+                accepted = _parse_iso_ts(u.get("created_time") or "")
                 if not seat["accepted_at"]:
-                    fields["accepted_at"] = now
+                    fields["accepted_at"] = accepted or now
                     if cfg.get("ttl_from_accept") and ttl > 0:
-                        fields["kick_at"] = now + ttl
-                elif cfg.get("ttl_from_accept") and seat["kick_at"] and seat["accepted_at"] and seat["kick_at"] < seat["accepted_at"] + ttl:
-                    fields["kick_at"] = seat["accepted_at"] + ttl
+                        base = accepted or now
+                        # 接受时间早于现在时，保留已消耗的 TTL
+                        fields["kick_at"] = base + ttl
+                elif cfg.get("ttl_from_accept") and ttl > 0:
+                    base = seat["accepted_at"] or accepted or now
+                    want = base + ttl
+                    if seat["kick_at"] != want and abs(want - seat["kick_at"]) > 5:
+                        fields["kick_at"] = want
                 if not seat["invite_at"]:
                     fields["invite_at"] = seat["created_at"] or now
                 if fields.get("status") != seat["status"] or "kick_at" in fields or "user_id" in fields:

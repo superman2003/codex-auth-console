@@ -306,6 +306,7 @@ async function api(path, opts = {}) {
   return data;
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function jsq(s) { return esc(JSON.stringify(String(s ?? ""))); }
 function fmtTime(ts) { if (!ts) return "-"; const d = new Date(ts * 1000); return d.toLocaleString("zh-CN", { hour12: false }); }
 function badge(status) { return `<span class="badge b-${esc(status)}">${esc(status)}</span>`; }
 
@@ -727,8 +728,8 @@ async function loadTeamSnapshot() {
       <td>${esc(r.role || "-")} / ${esc(r.seat || "-")}</td>
       <td class="mono" style="font-size:11px">${esc(r.ts || "-")}</td>
       <td><div class="actions">
-        <button class="btn sm" onclick="teamScheduleKick(${JSON.stringify(r.email)})">定时踢出</button>
-        <button class="btn danger sm" onclick="teamRemoveNow(${JSON.stringify(r.email)})">立即踢出</button>
+        <button class="btn sm" onclick="teamScheduleKick(${jsq(r.email)})">定时踢出</button>
+        <button class="btn danger sm" onclick="teamRemoveNow(${jsq(r.email)})">立即踢出</button>
       </div></td>
     </tr>`).join("");
 }
@@ -747,9 +748,9 @@ async function loadTeamSeats() {
       <td>${st}</td><td class="mono" style="font-size:11px">${invT}</td><td class="mono" style="font-size:11px">${kick}</td>
       <td style="max-width:240px;font-size:11px" class="muted">${esc(x.note || "")}</td>
       <td><div class="actions">
-        ${["invited","active"].includes(x.status) ? `<button class="btn sm" onclick="teamScheduleKick(${JSON.stringify(x.email)})">改踢出时间</button>
-        <button class="btn danger sm" onclick="teamRemoveNow(${JSON.stringify(x.email)})">立即踢出</button>` : ""}
-        ${x.status === "queued" ? `<button class="btn ghost sm" onclick="teamQueueAgain(${JSON.stringify(x.email)})">立即补位</button>` : ""}
+        ${["invited","active"].includes(x.status) ? `<button class="btn sm" onclick="teamScheduleKick(${jsq(x.email)})">改踢出时间</button>
+        <button class="btn danger sm" onclick="teamRemoveNow(${jsq(x.email)})">立即踢出</button>` : ""}
+        ${x.status === "queued" ? `<button class="btn ghost sm" onclick="teamQueueAgain(${jsq(x.email)})">立即补位</button>` : ""}
         <button class="btn ghost sm" onclick="teamDeleteSeat(${x.id})">删除</button>
       </div></td></tr>`;
   }).join("");
@@ -766,14 +767,18 @@ window.teamScheduleKick = async (email) => {
     await api(`/api/team/${currentTeamId}/schedule`, { method: "POST",
       body: JSON.stringify({ email, kick_in_seconds: Math.round(h * 3600) }) });
     toast(`已设置 ${h} 小时后踢出`); await loadTeamSeats(); await loadTeamSnapshot();
-  } catch (e) { toast("失败: " + e.message, 4000); }
+  } catch (e) { toast("失败: " + e.message, 5000); }
 };
 window.teamRemoveNow = async (email) => {
+  if (!currentTeamId) return toast("请先选择配置");
   if (!confirm(`立即踢出/取消邀请「${email}」？`)) return;
+  const act = { kicked: "已踢出成员", invite_canceled: "已取消邀请", not_found: "未找到该成员/邀请", error: "失败" };
   try {
     const r = await api(`/api/team/${currentTeamId}/remove`, { method: "POST", body: JSON.stringify({ emails: [email] }) });
-    toast("结果: " + (r.results?.[0]?.action || "unknown")); await loadTeamSeats(); await loadTeamSnapshot(); await loadTeamLogs();
-  } catch (e) { toast("失败: " + e.message, 4000); }
+    const x = r.results?.[0] || {};
+    toast(`${x.action === "error" ? "失败" : "完成"}：${act[x.action] || x.action || "unknown"}${x.error ? " - " + x.error : ""}`, 4000);
+    await loadTeamSeats(); await loadTeamSnapshot(); await loadTeamLogs();
+  } catch (e) { toast("失败: " + e.message, 5000); }
 };
 window.teamDeleteSeat = async (sid) => {
   if (!confirm("只删除本地席位记录，不影响团队成员。继续？")) return;

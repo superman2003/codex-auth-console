@@ -58,7 +58,9 @@ def _export_for(acc: dict[str, Any]) -> dict[str, Any]:
 # ------------------------------ pages -------------------------------------
 @app.get("/")
 def index():
-    return send_from_directory(str(STATIC_DIR), "index.html")
+    resp = send_from_directory(str(STATIC_DIR), "index.html")
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return resp
 
 
 @app.get("/api/health")
