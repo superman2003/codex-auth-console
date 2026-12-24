@@ -49,6 +49,51 @@ def _init(c: sqlite3.Connection) -> None:
             created_at INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS team_configs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL DEFAULT '',
+            owner_account_id INTEGER NOT NULL DEFAULT 0,
+            token_override TEXT NOT NULL DEFAULT '',
+            token_exp INTEGER NOT NULL DEFAULT 0,
+            cookie TEXT NOT NULL DEFAULT '',
+            workspace_id TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT 'standard-user',
+            seat_type TEXT NOT NULL DEFAULT 'default',
+            seat_ttl_seconds INTEGER NOT NULL DEFAULT 86400,
+            auto_refill INTEGER NOT NULL DEFAULT 1,
+            seat_limit INTEGER NOT NULL DEFAULT 0,
+            ttl_from_accept INTEGER NOT NULL DEFAULT 1,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_run_at INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS team_seats (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            config_id INTEGER NOT NULL,
+            email TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            user_id TEXT NOT NULL DEFAULT '',
+            invite_id TEXT NOT NULL DEFAULT '',
+            schedule_invite_at INTEGER NOT NULL DEFAULT 0,
+            invite_at INTEGER NOT NULL DEFAULT 0,
+            kick_at INTEGER NOT NULL DEFAULT 0,
+            kicked_at INTEGER NOT NULL DEFAULT 0,
+            accepted_at INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'manual',
+            created_at INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS team_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            config_id INTEGER NOT NULL,
+            ts INTEGER NOT NULL DEFAULT 0,
+            action TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            message TEXT NOT NULL DEFAULT ''
+        );
         CREATE TABLE IF NOT EXISTS jobs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             account_id INTEGER NOT NULL,
@@ -75,6 +120,13 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE accounts ADD COLUMN last_proxy_ip TEXT NOT NULL DEFAULT ''")
     if "last_proxy_desc" not in cols:
         c.execute("ALTER TABLE accounts ADD COLUMN last_proxy_desc TEXT NOT NULL DEFAULT ''")
+    tcols = {r[1] for r in c.execute("PRAGMA table_info(team_configs)").fetchall()}
+    for col, ddl in (
+        ("token_exp", "ALTER TABLE team_configs ADD COLUMN token_exp INTEGER NOT NULL DEFAULT 0"),
+        ("cookie", "ALTER TABLE team_configs ADD COLUMN cookie TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col not in tcols:
+            c.execute(ddl)
     jcols = {r[1] for r in c.execute("PRAGMA table_info(jobs)").fetchall()}
     if "proxy_desc" not in jcols:
         c.execute("ALTER TABLE jobs ADD COLUMN proxy_desc TEXT NOT NULL DEFAULT ''")
@@ -192,3 +244,157 @@ def list_jobs(limit: int = 100) -> list[dict[str, Any]]:
         d["logs"] = json.loads(d.get("logs") or "[]")
         out.append(d)
     return out
+
+
+# ------------------------------ team console ------------------------------
+_TEAM_CONFIG_FIELDS = {
+    "name", "owner_account_id", "token_override", "token_exp", "cookie", "workspace_id", "role",
+    "seat_type", "seat_ttl_seconds", "auto_refill", "seat_limit", "ttl_from_accept", "enabled",
+    "last_run_at", "last_error",
+}
+
+
+def team_add_config(data: dict[str, Any]) -> int:
+    with _lock:
+        c = conn()
+        cur = c.execute(
+            "INSERT INTO team_configs(name,owner_account_id,token_override,token_exp,cookie,workspace_id,role,seat_type,"
+            "seat_ttl_seconds,auto_refill,seat_limit,ttl_from_accept,enabled,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                (data.get("name") or "").strip(),
+                int(data.get("owner_account_id") or 0),
+                (data.get("token_override") or "").strip(),
+                int(data.get("token_exp") or 0),
+                (data.get("cookie") or "").strip(),
+                (data.get("workspace_id") or "").strip(),
+                (data.get("role") or "standard-user").strip(),
+                (data.get("seat_type") or "default").strip(),
+                int(data.get("seat_ttl_seconds") or 86400),
+                1 if data.get("auto_refill", True) else 0,
+                int(data.get("seat_limit") or 0),
+                1 if data.get("ttl_from_accept", True) else 0,
+                1 if data.get("enabled", True) else 0,
+                now(), now(),
+            ),
+        )
+        c.commit()
+        return int(cur.lastrowid)
+
+
+def team_update_config(config_id: int, **fields: Any) -> None:
+    fields = {k: v for k, v in fields.items() if k in _TEAM_CONFIG_FIELDS}
+    if not fields:
+        return
+    fields["updated_at"] = now()
+    cols = ",".join(f"{k}=?" for k in fields)
+    with _lock:
+        c = conn()
+        c.execute(f"UPDATE team_configs SET {cols} WHERE id=?", [*fields.values(), config_id])
+        c.commit()
+
+
+def team_list_configs() -> list[dict[str, Any]]:
+    c = conn()
+    return [dict(r) for r in c.execute("SELECT * FROM team_configs ORDER BY id").fetchall()]
+
+
+def team_get_config(config_id: int) -> Optional[dict[str, Any]]:
+    c = conn()
+    row = c.execute("SELECT * FROM team_configs WHERE id=?", (config_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def team_delete_config(config_id: int) -> None:
+    with _lock:
+        c = conn()
+        c.execute("DELETE FROM team_seats WHERE config_id=?", (config_id,))
+        c.execute("DELETE FROM team_logs WHERE config_id=?", (config_id,))
+        c.execute("DELETE FROM team_configs WHERE id=?", (config_id,))
+        c.commit()
+
+
+_TEAM_SEAT_FIELDS = {
+    "email", "status", "user_id", "invite_id", "schedule_invite_at", "invite_at",
+    "kick_at", "kicked_at", "accepted_at", "note", "source",
+}
+
+
+def team_add_seat(config_id: int, data: dict[str, Any]) -> int:
+    with _lock:
+        c = conn()
+        cur = c.execute(
+            "INSERT INTO team_seats(config_id,email,status,user_id,invite_id,schedule_invite_at,invite_at,"
+            "kick_at,kicked_at,accepted_at,note,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                config_id, (data.get("email") or "").strip().lower(),
+                data.get("status") or "queued", data.get("user_id") or "", data.get("invite_id") or "",
+                int(data.get("schedule_invite_at") or 0), int(data.get("invite_at") or 0),
+                int(data.get("kick_at") or 0), int(data.get("kicked_at") or 0), int(data.get("accepted_at") or 0),
+                data.get("note") or "", data.get("source") or "manual", now(), now(),
+            ),
+        )
+        c.commit()
+        return int(cur.lastrowid)
+
+
+def team_update_seat(seat_id: int, **fields: Any) -> None:
+    fields = {k: v for k, v in fields.items() if k in _TEAM_SEAT_FIELDS}
+    if not fields:
+        return
+    fields["updated_at"] = now()
+    cols = ",".join(f"{k}=?" for k in fields)
+    with _lock:
+        c = conn()
+        c.execute(f"UPDATE team_seats SET {cols} WHERE id=?", [*fields.values(), seat_id])
+        c.commit()
+
+
+def team_list_seats(config_id: int) -> list[dict[str, Any]]:
+    c = conn()
+    return [dict(r) for r in c.execute(
+        "SELECT * FROM team_seats WHERE config_id=? ORDER BY CASE status WHEN 'queued' THEN 2 WHEN 'invited' THEN 0 "
+        "WHEN 'active' THEN 1 ELSE 3 END, id", (config_id,)).fetchall()]
+
+
+def team_get_seat(seat_id: int) -> Optional[dict[str, Any]]:
+    c = conn()
+    row = c.execute("SELECT * FROM team_seats WHERE id=?", (seat_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def team_delete_seat(seat_id: int) -> None:
+    with _lock:
+        c = conn()
+        c.execute("DELETE FROM team_seats WHERE id=?", (seat_id,))
+        c.commit()
+
+
+def team_find_seat(config_id: int, email: str) -> Optional[dict[str, Any]]:
+    c = conn()
+    row = c.execute(
+        "SELECT * FROM team_seats WHERE config_id=? AND lower(email)=? ORDER BY id DESC LIMIT 1",
+        (config_id, email.strip().lower()),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def team_log(config_id: int, action: str, email: str, message: str) -> None:
+    with _lock:
+        c = conn()
+        c.execute("INSERT INTO team_logs(config_id,ts,action,email,message) VALUES(?,?,?,?,?)",
+                  (config_id, now(), action, email, message))
+        c.commit()
+
+
+def team_logs(config_id: int, limit: int = 200) -> list[dict[str, Any]]:
+    c = conn()
+    return [dict(r) for r in c.execute(
+        "SELECT * FROM team_logs WHERE config_id=? ORDER BY id DESC LIMIT ?", (config_id, limit)).fetchall()]
+
+
+def team_clear_logs(config_id: int) -> None:
+    with _lock:
+        c = conn()
+        c.execute("DELETE FROM team_logs WHERE config_id=?", (config_id,))
+        c.commit()

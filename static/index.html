@@ -68,6 +68,7 @@
   <div class="tabs">
     <button data-tab="accounts" class="active">账号授权</button>
     <button data-tab="quick">快速登录</button>
+    <button data-tab="team">Team 控制台</button>
     <button data-tab="jobs">任务日志</button>
     <button data-tab="export">导出 / 刷新</button>
   </div>
@@ -150,6 +151,76 @@
         <button class="btn" id="btn-quick">开始授权</button>
       </div>
       <div id="q-result" style="margin-top:14px"></div>
+    </div>
+  </section>
+
+  <!-- Team 控制台 -->
+  <section id="tab-team" class="hidden">
+    <div class="card">
+      <div class="toolbar">
+        <h2 style="margin:0">团队配置</h2>
+        <span class="spacer"></span>
+        <select id="team-select" style="width:260px"></select>
+        <button class="btn sm" id="team-import">导入母号</button>
+        <button class="btn ghost sm" id="team-refresh">刷新成员</button>
+        <button class="btn ghost sm" id="team-run">立即执行一次</button>
+        <button class="btn ghost sm" id="team-new">新建配置</button>
+        <button class="btn danger sm" id="team-del">删除配置</button>
+      </div>
+      <div class="row" id="team-form">
+        <div class="field" style="flex:0 0 220px"><label>管理账号（owner/admin）</label>
+          <select id="t-owner"></select></div>
+        <div class="field" style="flex:0 0 160px"><label>名称</label><input id="t-name" placeholder="可选"></div>
+        <div class="field" style="flex:1 1 220px"><label>workspace_id（留空=用账号的）</label><input id="t-ws" placeholder="留空自动"></div>
+        <div class="field" style="flex:0 0 150px"><label>role</label>
+          <select id="t-role"><option value="standard-user">standard-user</option><option value="account-admin">account-admin</option></select></div>
+        <div class="field" style="flex:0 0 130px"><label>seat_type</label>
+          <select id="t-seat"><option value="default">default</option><option value="prolite">prolite</option></select></div>
+        <div class="field" style="flex:0 0 120px"><label>席位有效期(小时)</label><input id="t-ttl" type="number" step="0.1" value="24"></div>
+        <div class="field" style="flex:0 0 110px"><label>轮换席位数量</label><input id="t-limit" type="number" value="1"></div>
+        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="t-refill" checked style="width:auto"> 自动补位</label>
+        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="t-fromaccept" checked style="width:auto"> TTL 从接受开始</label>
+        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="t-enabled" checked style="width:auto"> 启用调度</label>
+        <button class="btn" id="team-save">保存</button>
+      </div>
+      <details style="margin-top:10px"><summary class="muted" style="cursor:pointer;font-size:12px">高级：手动 access_token（调试用）</summary>
+        <div class="field" style="margin-top:8px"><label>access_token（填写后优先于管理账号）</label><input id="t-token" placeholder="留空=使用管理账号的 OAuth token" /></div>
+      </details>
+      <div id="team-meta" class="muted" style="margin-top:10px;font-size:12px"></div>
+    </div>
+
+    <div class="card">
+      <h2>成员 / 邀请</h2>
+      <div class="row" style="margin-bottom:10px">
+        <div class="field" style="flex:1 1 420px"><label>邀请邮箱（每行一个）</label><textarea id="team-invite-emails" style="min-height:70px" placeholder="a@example.com&#10;b@example.com"></textarea></div>
+        <div class="field" style="flex:0 0 160px"><label>TTL(小时，留空=配置值)</label><input id="team-invite-ttl" type="number" step="0.1"></div>
+        <button class="btn" id="team-invite-btn">立即邀请</button>
+      </div>
+      <table>
+        <thead><tr><th>邮箱</th><th>类型</th><th>role / seat</th><th>加入/邀请时间</th><th>操作</th></tr></thead>
+        <tbody id="team-members-body"><tr><td colspan="5" class="muted">选择配置后加载</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="toolbar"><h2 style="margin:0">席位轮换队列</h2><span class="spacer"></span>
+        <button class="btn ghost sm" id="team-queue-help">说明</button></div>
+      <div class="row" style="margin-bottom:10px">
+        <div class="field" style="flex:1 1 420px"><label>加入轮换队列（每行一个邮箱）</label><textarea id="team-queue-emails" style="min-height:70px" placeholder="每踢掉一个，就自动邀请队列里的下一个"></textarea></div>
+        <div class="field" style="flex:0 0 160px"><label>延迟邀请(秒，可选)</label><input id="team-queue-delay" type="number" placeholder="0"></div>
+        <button class="btn" id="team-queue-btn">加入队列</button>
+      </div>
+      <table>
+        <thead><tr><th>ID</th><th>邮箱</th><th>状态</th><th>邀请时间</th><th>踢出时间</th><th>备注</th><th>操作</th></tr></thead>
+        <tbody id="team-seats-body"><tr><td colspan="7" class="muted">暂无席位</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="toolbar"><h2 style="margin:0">Team 日志</h2><span class="spacer"></span>
+        <button class="btn ghost sm" id="team-log-refresh">刷新</button>
+        <button class="btn danger sm" id="team-log-clear">清空</button></div>
+      <div class="logview" id="team-log-view">暂无日志</div>
     </div>
   </section>
 
@@ -240,8 +311,9 @@ function badge(status) { return `<span class="badge b-${esc(status)}">${esc(stat
 // ---------------- tabs ----------------
 $$(".tabs button").forEach(b => b.onclick = () => {
   $$(".tabs button").forEach(x => x.classList.toggle("active", x === b));
-  for (const id of ["accounts", "quick", "jobs", "export"]) $("#tab-" + id).classList.toggle("hidden", id !== b.dataset.tab);
+  for (const id of ["accounts", "quick", "team", "jobs", "export"]) $("#tab-" + id).classList.toggle("hidden", id !== b.dataset.tab);
   if (b.dataset.tab === "jobs") { loadJobs(); startJobsPoll(); } else stopJobsPoll();
+  if (b.dataset.tab === "team") { loadTeamConfigs(); startTeamPoll(); } else stopTeamPoll();
 });
 
 // ---------------- accounts ----------------
@@ -483,6 +555,300 @@ $("#btn-refresh-token").onclick = async () => {
   } catch (e) { $("#r-result").innerHTML = `<div style="color:var(--red)">${esc(e.message)}</div>`; }
 };
 
+// ---------------- team console ----------------
+let teamConfigs = [];
+let currentTeamId = null;
+let teamTimer = null;
+let teamSnapshotTimer = null;
+
+function fmtIn(ts) {
+  if (!ts) return "-";
+  const d = ts - Math.floor(Date.now()/1000);
+  if (d <= 0) return "已到点";
+  const h = Math.floor(d/3600), m = Math.floor((d%3600)/60), s2 = d%60;
+  return (h ? `${h}小时` : "") + (h || m ? `${m}分` : "") + `${s2}秒`;
+}
+function teamCfgById(id) { return teamConfigs.find(c => c.id === id); }
+
+function fillTeamForm(cfg) {
+  const accs = accountsCache;
+  $("#t-owner").innerHTML = `<option value="0">（不使用账号 / 手动token）</option>` +
+    accs.map(a => `<option value="${a.id}" ${cfg && cfg.owner_account_id === a.id ? "selected" : ""}>#${a.id} ${esc(a.email)} (${esc(a.plan_type||"-")})</option>`).join("");
+  $("#t-name").value = cfg ? cfg.name || "" : "";
+  $("#t-ws").value = cfg ? cfg.workspace_id || "" : "";
+  $("#t-role").value = cfg ? cfg.role || "standard-user" : "standard-user";
+  $("#t-seat").value = cfg ? cfg.seat_type || "default" : "default";
+  $("#t-ttl").value = cfg ? (cfg.seat_ttl_seconds/3600).toFixed(2) : "24";
+  $("#t-limit").value = cfg ? cfg.seat_limit : 1;
+  $("#t-refill").checked = cfg ? !!cfg.auto_refill : true;
+  $("#t-fromaccept").checked = cfg ? !!cfg.ttl_from_accept : true;
+  $("#t-enabled").checked = cfg ? !!cfg.enabled : true;
+  $("#t-token").value = "";
+}
+
+async function loadTeamConfigs(keep) {
+  try {
+    if (!accountsCache.length) await loadAccounts(true);
+    teamConfigs = await api("/api/team/configs");
+    const sel = $("#team-select");
+    sel.innerHTML = teamConfigs.length
+      ? teamConfigs.map(c => `<option value="${c.id}">#${c.id} ${esc(c.name || c.owner_email || c.workspace_id)}</option>`).join("")
+      : `<option value="">（暂无配置）</option>`;
+    if (teamConfigs.length) {
+      if (!keep || !teamConfigs.find(c => c.id === currentTeamId)) currentTeamId = teamConfigs[0].id;
+      sel.value = String(currentTeamId);
+      fillTeamForm(teamCfgById(currentTeamId));
+      await loadTeamSnapshot();
+      await loadTeamSeats();
+      await loadTeamLogs();
+    } else {
+      currentTeamId = null;
+      fillTeamForm(null);
+      $("#team-members-body").innerHTML = `<tr><td colspan="5" class="muted">暂无配置，先新建一个</td></tr>`;
+      $("#team-seats-body").innerHTML = `<tr><td colspan="7" class="muted">暂无席位</td></tr>`;
+    }
+  } catch (e) { toast("加载 Team 配置失败: " + e.message); }
+}
+
+$("#team-select").onchange = (e) => { currentTeamId = +e.target.value || null; loadTeamConfigs(true); };
+$("#team-new").onclick = () => { currentTeamId = null; $("#team-select").value = ""; fillTeamForm(null); $("#team-meta").textContent = "新建配置：填写后点保存"; };
+$("#team-save").onclick = async () => {
+  const ttlH = parseFloat($("#t-ttl").value || "24");
+  const body = {
+    name: $("#t-name").value.trim(), owner_account_id: +$("#t-owner").value || 0,
+    workspace_id: $("#t-ws").value.trim(), role: $("#t-role").value, seat_type: $("#t-seat").value,
+    seat_ttl_seconds: Math.max(0, Math.round(ttlH * 3600)), seat_limit: +$("#t-limit").value || 0,
+    auto_refill: $("#t-refill").checked, ttl_from_accept: $("#t-fromaccept").checked, enabled: $("#t-enabled").checked,
+  };
+  const tok = $("#t-token").value.trim();
+  if (tok) body.token_override = tok;
+  try {
+    if (currentTeamId) await api(`/api/team/configs/${currentTeamId}`, { method: "PATCH", body: JSON.stringify(body) });
+    else {
+      const r = await api("/api/team/configs", { method: "POST", body: JSON.stringify(body) });
+      currentTeamId = r.id;
+    }
+    toast("已保存"); await loadTeamConfigs(true);
+  } catch (e) { toast("保存失败: " + e.message, 4000); }
+};
+$("#team-del").onclick = async () => {
+  if (!currentTeamId) return;
+  if (!confirm("删除配置和所有席位记录？")) return;
+  try { await api(`/api/team/configs/${currentTeamId}`, { method: "DELETE" }); currentTeamId = null; toast("已删除"); loadTeamConfigs(); }
+  catch (e) { toast("删除失败: " + e.message); }
+};
+$("#team-refresh").onclick = async () => { await loadTeamSnapshot(); await loadTeamSeats(); await loadTeamLogs(); };
+
+$("#team-import").onclick = () => {
+  openModal(`<h3>导入母号（Cookie / access_token）</h3>
+    <div class="muted" style="font-size:12px;line-height:1.7;margin-bottom:10px">
+      支持直接粘贴 chatgpt.com 的 Cookie 字符串、DevTools/EditThisCookie 导出的 JSON、或
+      浏览器里 <code>https://chatgpt.com/api/auth/session</code> 返回的 accessToken。<br>
+      Cookie 只保存在本机数据库，用于换取/刷新母号 access_token。
+    </div>
+    <div class="field"><label>Cookie 或 access_token</label>
+      <textarea id="imp-text" style="min-height:110px" placeholder="__Secure-next-auth.session-token=...; 或 eyJhbGciOi..."></textarea></div>
+    <div class="row" style="margin-top:10px">
+      <div class="field"><label>workspace_id（可选，默认从会话读取）</label><input id="imp-ws" placeholder="留空自动"></div>
+      <div class="field"><label>名称（可选）</label><input id="imp-name" placeholder="例如 母号 Michael"></div>
+    </div>
+    <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn" id="imp-new">导入并新建配置</button>
+      <button class="btn ghost" id="imp-cur" ${currentTeamId ? "" : "disabled"}>导入到当前配置${currentTeamId ? " #" + currentTeamId : ""}</button>
+      <button class="btn ghost" id="imp-test">测试并预览</button>
+    </div>
+    <div id="imp-result" class="muted" style="margin-top:10px;font-size:12px"></div>`);
+  const payload = () => {
+    const text = $("#imp-text").value.trim();
+    const body = { workspace_id: $("#imp-ws").value.trim(), name: $("#imp-name").value.trim() };
+    if (text.startsWith("eyJ")) body.access_token = text; else body.cookie = text;
+    return body;
+  };
+  const show = (r) => { $("#imp-result").innerHTML = `<span style="color:var(--green)">✓ 成功</span> 母号: <b>${esc(r.email || "-")}</b> · plan=${esc(r.plan_type || "-")} · workspace=${esc(r.workspace_id || "-")}`; };
+  $("#imp-test").onclick = async () => {
+    $("#imp-result").textContent = "测试中...";
+    try {
+      const body = payload(); body.preview = true;
+      const res = await fetch("/api/team/import", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
+      show(data);
+    } catch (e) { $("#imp-result").innerHTML = `<span style="color:var(--red)">✗ ${esc(e.message)}</span>`; }
+  };
+  $("#imp-new").onclick = async () => {
+    $("#imp-result").textContent = "导入中...";
+    try {
+      const r = await api("/api/team/import", { method: "POST", body: JSON.stringify(payload()) });
+      currentTeamId = r.id; show(r); toast("已创建配置 #" + r.id);
+      $("#modal-mask").style.display = "none"; await loadTeamConfigs();
+    } catch (e) { $("#imp-result").innerHTML = `<span style="color:var(--red)">✗ ${esc(e.message)}</span>`; }
+  };
+  $("#imp-cur").onclick = async () => {
+    if (!currentTeamId) return;
+    $("#imp-result").textContent = "导入中...";
+    try { const r = await api(`/api/team/${currentTeamId}/import`, { method: "POST", body: JSON.stringify(payload()) }); show(r); toast("已更新当前配置"); await loadTeamConfigs(true); }
+    catch (e) { $("#imp-result").innerHTML = `<span style="color:var(--red)">✗ ${esc(e.message)}</span>`; }
+  };
+};
+$("#team-run").onclick = async () => {
+  if (!currentTeamId) return;
+  try { await api(`/api/team/${currentTeamId}/run`, { method: "POST" }); toast("已执行一次调度"); await loadTeamSeats(); await loadTeamLogs(); }
+  catch (e) { toast("执行失败: " + e.message, 4000); }
+};
+
+async function loadTeamSnapshot() {
+  if (!currentTeamId) return;
+  const d = await api(`/api/team/${currentTeamId}/snapshot`);
+  const u = d.users || [], inv = d.invites || [], seats = d.seats || {}, sub = d.subscription || {};
+  const me = d.me || {}, cfg = d.config || {};
+  const meta = [];
+  const master = me.email || cfg.master_email;
+  if (master) meta.push(`母号: <b>${esc(master)}</b> (${esc(me.plan_type || cfg.master_plan || "-")})`);
+  if (cfg.has_cookie) meta.push("Cookie 已导入");
+  if (seats.seat_type_counts) meta.push("席位: " + Object.entries(seats.seat_type_counts).map(([k,v])=>`${k}=${v}`).join(" "));
+  if (sub.seat_capacity) meta.push("容量: " + sub.seat_capacity.map(s=>`${s.type} ${s.paid}`).join(" / "));
+  if (sub.plan_type) meta.push("plan=" + sub.plan_type);
+  if (sub.is_delinquent) meta.push(`<span style="color:var(--red)">订阅欠费(delinquent)</span>`);
+  if (seats.error) meta.push("席位错误: " + seats.error);
+  if (sub.error) meta.push("订阅错误: " + sub.error);
+  $("#team-meta").innerHTML = meta.join(" · ");
+  const rows = [];
+  u.forEach(x => rows.push({ email: x.email, kind: "成员", role: x.role, seat: x.seat_type, ts: x.created_time, raw: x }));
+  inv.forEach(x => rows.push({ email: x.email_address, kind: "邀请中", role: x.role, seat: x.seat_type, ts: x.created_time, raw: x }));
+  const body = $("#team-members-body");
+  if (!rows.length) { body.innerHTML = `<tr><td colspan="5" class="muted">没有成员/邀请</td></tr>`; return; }
+  body.innerHTML = rows.map(r => `
+    <tr>
+      <td><b>${esc(r.email)}</b></td>
+      <td>${r.kind === "成员" ? badge("success") : badge("queued")} ${esc(r.kind)}</td>
+      <td>${esc(r.role || "-")} / ${esc(r.seat || "-")}</td>
+      <td class="mono" style="font-size:11px">${esc(r.ts || "-")}</td>
+      <td><div class="actions">
+        <button class="btn sm" onclick="teamScheduleKick(${JSON.stringify(r.email)})">定时踢出</button>
+        <button class="btn danger sm" onclick="teamRemoveNow(${JSON.stringify(r.email)})">立即踢出</button>
+      </div></td>
+    </tr>`).join("");
+}
+
+async function loadTeamSeats() {
+  if (!currentTeamId) return;
+  const seats = await api(`/api/team/${currentTeamId}/seats`);
+  const body = $("#team-seats-body");
+  if (!seats.length) { body.innerHTML = `<tr><td colspan="7" class="muted">暂无席位</td></tr>`; return; }
+  body.innerHTML = seats.map(x => {
+    const st = badge(x.status);
+    const kick = x.kick_at ? `${fmtTime(x.kick_at)}<br><span class="muted" style="font-size:11px">剩余 ${fmtIn(x.kick_at)}</span>` : "-";
+    const invT = x.invite_at ? fmtTime(x.invite_at) : "-";
+    return `<tr>
+      <td>#${x.id}</td><td><b>${esc(x.email)}</b><div class="muted mono" style="font-size:11px">${esc(x.source)}</div></td>
+      <td>${st}</td><td class="mono" style="font-size:11px">${invT}</td><td class="mono" style="font-size:11px">${kick}</td>
+      <td style="max-width:240px;font-size:11px" class="muted">${esc(x.note || "")}</td>
+      <td><div class="actions">
+        ${["invited","active"].includes(x.status) ? `<button class="btn sm" onclick="teamScheduleKick(${JSON.stringify(x.email)})">改踢出时间</button>
+        <button class="btn danger sm" onclick="teamRemoveNow(${JSON.stringify(x.email)})">立即踢出</button>` : ""}
+        ${x.status === "queued" ? `<button class="btn ghost sm" onclick="teamQueueAgain(${JSON.stringify(x.email)})">立即补位</button>` : ""}
+        <button class="btn ghost sm" onclick="teamDeleteSeat(${x.id})">删除</button>
+      </div></td></tr>`;
+  }).join("");
+}
+
+window.teamScheduleKick = async (email) => {
+  const cfg = teamCfgById(currentTeamId) || {};
+  const defH = ((cfg.seat_ttl_seconds || 86400) / 3600).toFixed(2);
+  const v = prompt(`「${email}」多久后踢出（小时）？`, defH);
+  if (v === null) return;
+  const h = parseFloat(v);
+  if (!(h >= 0)) return toast("时长无效");
+  try {
+    await api(`/api/team/${currentTeamId}/schedule`, { method: "POST",
+      body: JSON.stringify({ email, kick_in_seconds: Math.round(h * 3600) }) });
+    toast(`已设置 ${h} 小时后踢出`); await loadTeamSeats(); await loadTeamSnapshot();
+  } catch (e) { toast("失败: " + e.message, 4000); }
+};
+window.teamRemoveNow = async (email) => {
+  if (!confirm(`立即踢出/取消邀请「${email}」？`)) return;
+  try {
+    const r = await api(`/api/team/${currentTeamId}/remove`, { method: "POST", body: JSON.stringify({ emails: [email] }) });
+    toast("结果: " + (r.results?.[0]?.action || "unknown")); await loadTeamSeats(); await loadTeamSnapshot(); await loadTeamLogs();
+  } catch (e) { toast("失败: " + e.message, 4000); }
+};
+window.teamDeleteSeat = async (sid) => {
+  if (!confirm("只删除本地席位记录，不影响团队成员。继续？")) return;
+  try { await api(`/api/team/${currentTeamId}/seats/${sid}`, { method: "DELETE" }); loadTeamSeats(); }
+  catch (e) { toast("失败: " + e.message); }
+};
+window.teamQueueAgain = async (email) => {
+  try {
+    await api(`/api/team/${currentTeamId}/queue`, { method: "POST", body: JSON.stringify({ emails: [email] }) });
+    await api(`/api/team/${currentTeamId}/run`, { method: "POST" });
+    toast("已补位"); await loadTeamSeats(); await loadTeamLogs();
+  } catch (e) { toast("失败: " + e.message, 4000); }
+};
+
+$("#team-invite-btn").onclick = async () => {
+  if (!currentTeamId) return toast("先选择/保存配置");
+  const emails = $("#team-invite-emails").value.split(/\n|,|;/).map(x => x.trim()).filter(Boolean);
+  if (!emails.length) return toast("填邮箱");
+  const ttlH = $("#team-invite-ttl").value;
+  const body = { emails };
+  if (ttlH !== "") body.ttl_seconds = Math.round(parseFloat(ttlH) * 3600);
+  try {
+    const r = await api(`/api/team/${currentTeamId}/invite`, { method: "POST", body: JSON.stringify(body) });
+    const res = r.result || {};
+    toast(`邀请完成: 新增 ${(res.account_invites||[]).length}，已是成员 ${(res.already_member_emails||[]).length}，失败 ${(res.errored_emails||[]).length}`, 4000);
+    $("#team-invite-emails").value = "";
+    await loadTeamSnapshot(); await loadTeamSeats(); await loadTeamLogs();
+  } catch (e) { toast("邀请失败: " + e.message, 5000); }
+};
+$("#team-queue-btn").onclick = async () => {
+  if (!currentTeamId) return toast("先选择/保存配置");
+  const emails = $("#team-queue-emails").value.split(/\n|,|;/).map(x => x.trim()).filter(Boolean);
+  if (!emails.length) return toast("填邮箱");
+  const delay = parseInt($("#team-queue-delay").value || "0", 10) || 0;
+  try {
+    await api(`/api/team/${currentTeamId}/queue`, { method: "POST", body: JSON.stringify({ emails, invite_in_seconds: delay }) });
+    $("#team-queue-emails").value = ""; $("#team-queue-delay").value = "";
+    toast(`已加入队列 ${emails.length} 个`);
+    await api(`/api/team/${currentTeamId}/run`, { method: "POST" });
+    await loadTeamSeats(); await loadTeamLogs();
+  } catch (e) { toast("失败: " + e.message, 4000); }
+};
+$("#team-queue-help").onclick = () => openModal(`<h3>席位轮换说明</h3>
+  <div style="font-size:13px;line-height:1.8;color:var(--muted)">
+  <p>1. 「轮换席位数量」= 同时保持多少个席位（邀请中 + 已加入）。</p>
+  <p>2. 每个被邀请的人按「席位有效期」计时，到期自动踢出（未接受则取消邀请）。</p>
+  <p>3. 踢出后「自动补位」会从队列里按顺序邀请下一个邮箱，新成员重新开始计时。</p>
+  <p>4. 勾选「TTL 从接受开始」时，计时从对方接受邀请加入团队时算起，否则从发出邀请时算起。</p>
+  <p>5. 「定时执行」由后台线程每 15 秒跑一次，点「立即执行一次」可手动触发。</p>
+  <p>6. 手动邀请/定时踢出同样会显示在席位表里，可随时改时间或立即执行。</p>
+  </div>`);
+
+async function loadTeamLogs() {
+  if (!currentTeamId) return;
+  try {
+    const logs = await api(`/api/team/${currentTeamId}/logs`);
+    const el = $("#team-log-view");
+    el.textContent = logs.length ? logs.map(l => `[${fmtTime(l.ts)}] ${l.action} ${l.email ? "| " + l.email : ""} | ${l.message}`).join("\n") : "暂无日志";
+  } catch (e) { /* ignore */ }
+}
+$("#team-log-refresh").onclick = loadTeamLogs;
+$("#team-log-clear").onclick = async () => {
+  if (!currentTeamId || !confirm("清空日志？")) return;
+  await api(`/api/team/${currentTeamId}/logs`, { method: "DELETE" }); loadTeamLogs();
+};
+
+function startTeamPoll() {
+  stopTeamPoll();
+  teamTimer = setInterval(async () => {
+    if (currentTeamId) { try { await loadTeamSeats(); } catch (e) {} try { await loadTeamLogs(); } catch (e) {} }
+  }, 5000);
+  teamSnapshotTimer = setInterval(async () => { if (currentTeamId) { try { await loadTeamSnapshot(); } catch (e) {} } }, 30000);
+}
+function stopTeamPoll() {
+  if (teamTimer) { clearInterval(teamTimer); teamTimer = null; }
+  if (teamSnapshotTimer) { clearInterval(teamSnapshotTimer); teamSnapshotTimer = null; }
+}
+
 // ---------------- proxy panel ----------------
 function maskProxy(v) {
   if (!v) return "";
@@ -559,6 +925,7 @@ $("#px-save-default").onclick = () => {
 
 initProxyPanel();
 loadAccounts();
+loadTeamConfigs();
 setInterval(() => { if (!$("#tab-accounts").classList.contains("hidden")) loadAccounts(); }, 4000);
 </script>
 </body>

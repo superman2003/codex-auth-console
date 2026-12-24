@@ -60,6 +60,59 @@ python app.py --port 8787
 - `POST /api/proxy/test` `{proxy, rotate_sid?}` — 测试代理链路（返回出口 IP、OpenAI 可达性、耗时）
 - `POST /api/proxy/parse` `{proxy}` — 解析/规范化代理字符串
 
+## Team 控制台（邀请 / 踢人 / 席位轮换）
+
+控制台新增「Team 控制台」标签页，纯协议调用（使用 workspace owner/admin 的 OAuth access_token）：
+
+| 功能 | 接口（chatgpt.com/backend-api） |
+|---|---|
+| 成员列表 | `GET /accounts/{ws}/users?limit=100&offset=0` |
+| 邀请成员 | `POST /accounts/{ws}/invites`（`email_addresses` / `role` / `seat_type`） |
+| 取消邀请 | `DELETE /accounts/{ws}/invites`（body `email_address`） |
+| 踢出成员 | `DELETE /accounts/{ws}/users/{user_id}` |
+| 席位统计 | `GET /accounts/{ws}/users/seat_type_counts` |
+| 订阅/席位容量 | `GET /subscriptions?account_id={ws}` |
+
+请求头需要 `Authorization: Bearer <access_token>` 与 `chatgpt-account-id: <workspace_id>`，token 必须是该 workspace 的 owner/admin。
+账号 token 过期时会用 refresh_token 自动刷新。
+
+### 导入母号（Cookie / access_token）
+
+「Team 控制台 → 导入母号」支持两种方式，导入后页面直接显示该母号的成员/邀请/席位，便于管理：
+
+1. **Cookie**：浏览器登录 chatgpt.com 后，F12 → Application → Cookies → 复制
+   `__Secure-next-auth.session-token`（或直接复制整段 `document.cookie`，也兼容 EditThisCookie 导出的 JSON）。
+   后端用该 Cookie 请求 `https://chatgpt.com/api/auth/session` 换取 `accessToken` 和 `workspace_id`，
+   Cookie 保存在本机数据库，token 过期时自动续期。
+2. **access_token**：从 `https://chatgpt.com/api/auth/session` 的响应里复制 `accessToken`（以 `eyJ` 开头）。
+
+导入后 Team 页面顶部会显示「母号: email (plan)」、席位统计、成员与邀请列表。
+相关接口：`POST /api/team/import` `{cookie|access_token, workspace_id?, name?, preview?}` 新建配置；
+`POST /api/team/{id}/import` 导入到已有配置；`preview: true` 只预览不落库。
+
+### 定时 / 轮换规则
+
+- **席位有效期（TTL）**：每个被邀请的人从「发出邀请」或「接受邀请」（可配置 `TTL 从接受开始`）起计时，到期自动处理。
+- **到期动作**：已加入的成员 → `DELETE /users/{id}` 踢出；仍处于邀请中的 → `DELETE /invites` 取消邀请。
+- **自动补位**：踢出后若「轮换席位数量」未满，自动从轮换队列按顺序邀请下一个邮箱，新成员重新开始计时，循环往复。
+- **定时拉人**：队列项可设置延迟邀请（`schedule_invite_at`）；成员/邀请也可设置定时踢出（`kick_at`）。
+- **调度线程**：服务内后台线程每 15 秒执行一次（`TeamScheduler`），也可点「立即执行一次」手动触发。
+- 所有操作写入 Team 日志，可在页面查看/清空。
+
+### Team API
+
+- `GET/POST /api/team/configs`、`PATCH/DELETE /api/team/configs/{id}` — 配置（管理账号 / workspace / role / seat_type / TTL / seat_limit / auto_refill / enabled；调试可直接填 `token_override`）
+- `GET /api/team/{id}/snapshot` — 实时成员、邀请、席位、订阅
+- `GET /api/team/{id}/seats` — 本地席位/队列记录
+- `POST /api/team/{id}/invite` `{emails, ttl_seconds?}` — 立即邀请
+- `POST /api/team/{id}/remove` `{emails}` — 立即踢出/取消邀请
+- `POST /api/team/{id}/schedule` `{email, kick_in_seconds?|kick_at?, invite_in_seconds?|schedule_invite_at?}` — 定时踢出 / 定时邀请
+- `POST /api/team/{id}/queue` `{emails, invite_in_seconds?}` — 加入轮换队列
+- `POST /api/team/{id}/run` — 立即执行一次调度
+- `GET/DELETE /api/team/{id}/logs` — 日志
+
+已知限制：Team 是否允许邀请取决于订阅状态，欠费团队会返回 `workspace_subscription_delinquent`；邀请消耗席位，席位不足需要先在 OpenAI 后台购买。
+
 ## 说明
 
 - **workspace 选择**：默认 `auto` 优先选 team（`kind=organization`），没有 team 再选 `personal`，最后取第一个。同一账号选 team 可能返回 `self_serve_business_prolite`，选 `personal` 则是 `free`。`prefer_workspace` 还支持 `team`、`personal` 或直接填 workspace_id。
@@ -77,3 +130,4 @@ python app.py --port 8787
 - `app.py` — Flask Web 控制台 + REST API
 - `static/index.html` — 控制台页面
 - `proxy_chain.py` — 本地代理探测、上游代理经本地端口中转（CONNECT 链）、sid 轮换、代理测试
+- `team.py` — Team 成员/邀请纯协议客户端、席位轮换调度器

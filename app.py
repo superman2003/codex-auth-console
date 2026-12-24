@@ -16,6 +16,7 @@ import db
 from codex_client import AuthError, CodexAuthClient, refresh_tokens
 from manager import JobManager, totp_now
 from proxy_chain import ProxyLease, clear_detect_cache, detect_local_proxies, parse_proxy
+import team as team_mod
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -273,6 +274,283 @@ def api_export():
     resp = jsonify(out)
     resp.headers["Content-Disposition"] = 'attachment; filename="codex_tokens.json"'
     return resp
+
+
+# ------------------------------ team console ------------------------------
+def _team_cfg_public(c: dict[str, Any]) -> dict[str, Any]:
+    d = dict(c)
+    owner = db.get_account(int(c.get("owner_account_id") or 0)) if c.get("owner_account_id") else None
+    d["owner_email"] = (owner or {}).get("email", "")
+    d["workspace_id"] = c.get("workspace_id") or ((owner or {}).get("chatgpt_account_id", "") or "")
+    d.pop("token_override", None)
+    d.pop("cookie", None)
+    d["has_token_override"] = bool(c.get("token_override"))
+    d["has_cookie"] = bool(c.get("cookie"))
+    info = team_mod.token_info(c["token_override"]) if c.get("token_override") else {}
+    d["master_email"] = info.get("email", "")
+    d["master_plan"] = info.get("plan_type", "")
+    d["master_exp"] = info.get("exp", 0)
+    return d
+
+
+@app.get("/api/team/configs")
+def api_team_configs():
+    return jsonify([_team_cfg_public(c) for c in db.team_list_configs()])
+
+
+@app.post("/api/team/configs")
+def api_team_add_config():
+    b = request.get_json(silent=True) or {}
+    owner_id = int(b.get("owner_account_id") or 0)
+    if owner_id and not db.get_account(owner_id):
+        return err(400, "团队管理账号不存在")
+    if not owner_id and not (b.get("token_override") or "").strip():
+        return err(400, "需要选择团队管理账号，或填手动 access_token")
+    cid = db.team_add_config(b)
+    return jsonify({"id": cid})
+
+
+@app.patch("/api/team/configs/<int:cid>")
+def api_team_patch_config(cid: int):
+    if not db.team_get_config(cid):
+        return err(404, "配置不存在")
+    b = request.get_json(silent=True) or {}
+    fields: dict[str, Any] = {}
+    for k in ("name", "workspace_id", "role", "seat_type", "token_override"):
+        if b.get(k) is not None:
+            fields[k] = (b[k] or "").strip()
+    for k in ("owner_account_id", "seat_ttl_seconds", "seat_limit"):
+        if b.get(k) is not None:
+            fields[k] = int(b[k] or 0)
+    for k in ("auto_refill", "ttl_from_accept", "enabled"):
+        if b.get(k) is not None:
+            fields[k] = 1 if b[k] else 0
+    db.team_update_config(cid, **fields)
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/team/configs/<int:cid>")
+def api_team_delete_config(cid: int):
+    if not db.team_get_config(cid):
+        return err(404, "配置不存在")
+    db.team_delete_config(cid)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/team/import")
+def api_team_import():
+    """导入母号：chatgpt.com Cookie 或 access_token → 创建/更新 Team 配置。"""
+    b = request.get_json(silent=True) or {}
+    cookie = b.get("cookie") or ""
+    token = b.get("access_token") or ""
+    if not cookie and not token:
+        return err(400, "请填写 cookie 或 access_token")
+    try:
+        fields = team_mod.import_master_session(
+            cookie=cookie, access_token=token, workspace_id=(b.get("workspace_id") or "").strip(),
+            name=(b.get("name") or "").strip())
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    if b.get("preview"):
+        return jsonify({"preview": True, "email": fields["email"], "plan_type": fields["plan_type"],
+                        "workspace_id": fields["workspace_id"]})
+    payload = {
+        "name": fields["name"], "owner_account_id": 0,
+        "token_override": fields["token_override"], "token_exp": fields["token_exp"],
+        "cookie": fields["cookie"], "workspace_id": fields["workspace_id"],
+        "role": (b.get("role") or "standard-user"), "seat_type": (b.get("seat_type") or "default"),
+        "seat_ttl_seconds": int(b.get("seat_ttl_seconds") or 86400),
+        "auto_refill": b.get("auto_refill", True), "seat_limit": int(b.get("seat_limit") or 1),
+        "ttl_from_accept": b.get("ttl_from_accept", True), "enabled": True,
+    }
+    cid = b.get("config_id")
+    if cid and db.team_get_config(int(cid)):
+        db.team_update_config(int(cid), **{k: v for k, v in payload.items() if k in db._TEAM_CONFIG_FIELDS})
+        return jsonify({"id": int(cid), "email": fields["email"], "plan_type": fields["plan_type"],
+                        "workspace_id": fields["workspace_id"]})
+    new_id = db.team_add_config(payload)
+    return jsonify({"id": new_id, "email": fields["email"], "plan_type": fields["plan_type"],
+                    "workspace_id": fields["workspace_id"]})
+
+
+@app.post("/api/team/<int:cid>/import")
+def api_team_import_into(cid: int):
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    b = request.get_json(silent=True) or {}
+    try:
+        fields = team_mod.import_master_session(
+            cookie=b.get("cookie") or "", access_token=b.get("access_token") or "",
+            workspace_id=(b.get("workspace_id") or "").strip())
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    db.team_update_config(cid, token_override=fields["token_override"], token_exp=fields["token_exp"],
+                          cookie=fields["cookie"], workspace_id=fields["workspace_id"])
+    return jsonify({"ok": True, "email": fields["email"], "plan_type": fields["plan_type"],
+                    "workspace_id": fields["workspace_id"]})
+
+
+@app.get("/api/team/<int:cid>/snapshot")
+def api_team_snapshot(cid: int):
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    try:
+        api = team_mod.build_api(cfg)
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    try:
+        snap = api.snapshot()
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    finally:
+        team_mod.close_api(api)
+    return jsonify({
+        "config": _team_cfg_public(cfg),
+        "users": snap.get("users", []),
+        "invites": snap.get("invites", []),
+        "seats": snap.get("seats", {}),
+        "subscription": snap.get("subscription", {}),
+        "me": snap.get("me", {}),
+        "tracked": db.team_list_seats(cid),
+    })
+
+
+@app.get("/api/team/<int:cid>/seats")
+def api_team_seats(cid: int):
+    if not db.team_get_config(cid):
+        return err(404, "配置不存在")
+    return jsonify(db.team_list_seats(cid))
+
+
+@app.post("/api/team/<int:cid>/invite")
+def api_team_invite(cid: int):
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    b = request.get_json(silent=True) or {}
+    emails = [e.strip() for e in (b.get("emails") or []) if str(e).strip()]
+    if not emails:
+        return err(400, "缺少邮箱")
+    ttl = b.get("ttl_seconds")
+    try:
+        res = team_mod.team_invite_now(cfg, emails, ttl_seconds=int(ttl) if ttl is not None else None,
+                                       source=(b.get("source") or "manual"))
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    return jsonify({"ok": True, "result": res})
+
+
+@app.post("/api/team/<int:cid>/remove")
+def api_team_remove(cid: int):
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    b = request.get_json(silent=True) or {}
+    emails = [e.strip() for e in (b.get("emails") or []) if str(e).strip()]
+    if not emails:
+        return err(400, "缺少邮箱")
+    try:
+        results = team_mod.team_remove_now(cfg, emails)
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    return jsonify({"ok": True, "results": results})
+
+
+@app.post("/api/team/<int:cid>/schedule")
+def api_team_schedule(cid: int):
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    b = request.get_json(silent=True) or {}
+    email = (b.get("email") or "").strip()
+    if not email:
+        return err(400, "缺少邮箱")
+    now_ts = db.now()
+    kick_at = b.get("kick_at")
+    if kick_at is None and b.get("kick_in_seconds") is not None:
+        kick_at = now_ts + int(b["kick_in_seconds"])
+    schedule_invite_at = b.get("schedule_invite_at")
+    if schedule_invite_at is None and b.get("invite_in_seconds") is not None:
+        schedule_invite_at = now_ts + int(b["invite_in_seconds"])
+    kick_at = int(kick_at) if kick_at else None
+    schedule_invite_at = int(schedule_invite_at) if schedule_invite_at else None
+    if kick_at is None and schedule_invite_at is None:
+        return err(400, "至少要设置 kick_at/kick_in_seconds 或 schedule_invite_at/invite_in_seconds")
+    ttl = b.get("ttl_seconds")
+    seat = team_mod.team_schedule(cfg, email, kick_at=kick_at, schedule_invite_at=schedule_invite_at,
+                                  source=(b.get("source") or "manual"),
+                                  ttl_seconds=int(ttl) if ttl is not None else None)
+    return jsonify({"ok": True, "seat": seat})
+
+
+@app.post("/api/team/<int:cid>/queue")
+def api_team_queue(cid: int):
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    b = request.get_json(silent=True) or {}
+    emails = [e.strip().lower() for e in (b.get("emails") or []) if str(e).strip()]
+    if not emails:
+        return err(400, "缺少邮箱")
+    now_ts = db.now()
+    delay = int(b.get("invite_in_seconds") or 0)
+    ttl = b.get("ttl_seconds")
+    out = []
+    for e in emails:
+        seat = db.team_find_seat(cid, e)
+        fields = {"status": "queued", "source": "rotation", "schedule_invite_at": (now_ts + delay) if delay > 0 else 0}
+        if ttl is not None:
+            fields["kick_at"] = 0
+        if seat and seat["status"] not in ("invited", "active"):
+            db.team_update_seat(seat["id"], **fields)
+            out.append(db.team_get_seat(seat["id"]))
+        elif not seat:
+            fields["email"] = e
+            sid = db.team_add_seat(cid, fields)
+            out.append(db.team_get_seat(sid))
+        else:
+            out.append(seat)
+    db.team_log(cid, "queue", "", f"加入轮换队列 {len(emails)} 个邮箱")
+    return jsonify({"ok": True, "seats": out})
+
+
+@app.delete("/api/team/<int:cid>/seats/<int:sid>")
+def api_team_delete_seat(cid: int, sid: int):
+    seat = db.team_get_seat(sid)
+    if not seat or seat["config_id"] != cid:
+        return err(404, "席位不存在")
+    db.team_delete_seat(sid)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/team/<int:cid>/run")
+def api_team_run(cid: int):
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    try:
+        team_mod.scheduler.tick(cfg)
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    return jsonify({"ok": True, "seats": db.team_list_seats(cid)})
+
+
+@app.get("/api/team/<int:cid>/logs")
+def api_team_logs(cid: int):
+    if not db.team_get_config(cid):
+        return err(404, "配置不存在")
+    return jsonify(db.team_logs(cid, int(request.args.get("limit", 200))))
+
+
+@app.delete("/api/team/<int:cid>/logs")
+def api_team_clear_logs(cid: int):
+    db.team_clear_logs(cid)
+    return jsonify({"ok": True})
+
+
+team_mod.scheduler.start()
 
 
 if __name__ == "__main__":
