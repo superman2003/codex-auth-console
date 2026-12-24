@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Codex 协议授权控制台</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --border: #2a2f3a;
+    --text: #e6e8ec; --muted: #8b93a3; --accent: #4f8cff; --green: #2ecc71;
+    --red: #ff5c5c; --yellow: #f5c542;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 22px; border-bottom: 1px solid var(--border); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  .tabs { display: flex; gap: 4px; margin-left: auto; }
+  .tabs button { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+  .tabs button.active { background: var(--panel2); color: var(--text); border-color: var(--border); }
+  main { padding: 20px 22px; max-width: 1400px; margin: 0 auto; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 18px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 180px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  input, select, textarea { background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: 13px; outline: none; width: 100%; }
+  input:focus, select:focus { border-color: var(--accent); }
+  textarea { font-family: Consolas, monospace; min-height: 110px; }
+  button.btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 9px 16px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  button.btn:hover { filter: brightness(1.1); }
+  button.btn:disabled { opacity: .5; cursor: not-allowed; }
+  button.btn.ghost { background: var(--panel2); border: 1px solid var(--border); color: var(--text); }
+  button.btn.danger { background: #3a2020; border: 1px solid #5a2a2a; color: var(--red); }
+  button.btn.sm { padding: 4px 10px; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tr:hover td { background: rgba(255,255,255,.02); }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 20px; font-size: 11px; }
+  .b-pending { background: #2a2f3a; color: var(--muted); }
+  .b-running { background: #2b3a5a; color: #8ab4ff; }
+  .b-success { background: #1e3a2a; color: var(--green); }
+  .b-failed { background: #3a2020; color: var(--red); }
+  .b-queued { background: #2a2f3a; color: var(--muted); }
+  .mono { font-family: Consolas, monospace; font-size: 12px; }
+  .muted { color: var(--muted); }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .logview { background: #0b0d11; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; max-height: 420px; overflow: auto; line-height: 1.55; }
+  .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 50; }
+  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: min(900px, 92vw); max-height: 88vh; overflow: auto; padding: 18px 20px; }
+  .modal h3 { margin: 0 0 12px; font-size: 15px; }
+  .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 13px; margin-bottom: 12px; }
+  .kv .k { color: var(--muted); }
+  .tok { word-break: break-all; background: var(--panel2); border-radius: 6px; padding: 8px; font-family: Consolas, monospace; font-size: 11px; max-height: 120px; overflow: auto; }
+  .toast { position: fixed; right: 20px; bottom: 20px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; font-size: 13px; display: none; z-index: 100; }
+  .hidden { display: none !important; }
+  .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+  .toolbar .spacer { flex: 1; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Codex 协议授权控制台</h1>
+    <div class="sub">authorize → 邮箱 → 密码 → TOTP → workspace → oauth/token</div>
+  </div>
+  <div class="tabs">
+    <button data-tab="accounts" class="active">账号授权</button>
+    <button data-tab="quick">快速登录</button>
+    <button data-tab="jobs">任务日志</button>
+    <button data-tab="export">导出 / 刷新</button>
+  </div>
+</header>
+
+<main>
+  <!-- 账号授权 -->
+  <section id="tab-accounts">
+    <div class="card">
+      <h2>添加账号</h2>
+      <div class="row">
+        <div class="field"><label>邮箱</label><input id="f-email" placeholder="name@example.com" /></div>
+        <div class="field"><label>密码</label><input id="f-password" type="password" placeholder="密码" /></div>
+        <div class="field"><label>2FA secret (base32)</label><input id="f-totp" placeholder="例如 JBSWY3DPEHPK3PXP" /></div>
+        <div class="field"><label>代理 (可选)</label><input id="f-proxy" placeholder="http://127.0.0.1:7890" /></div>
+        <div class="field" style="flex:0 0 170px"><label>Workspace</label>
+          <select id="f-ws">
+            <option value="auto" selected>自动 (优先 team)</option>
+            <option value="team">team (organization)</option>
+            <option value="personal">personal</option>
+          </select>
+        </div>
+        <button class="btn" id="btn-add">添加</button>
+        <button class="btn ghost" id="btn-batch-input">批量导入</button>
+      </div>
+      <div id="batch-box" class="hidden" style="margin-top:12px">
+        <div class="field"><label>每行一个：邮箱----密码----2FAsecret [----proxy]</label>
+          <textarea id="batch-text" placeholder="a@example.com----password----TOTPSECRET"></textarea></div>
+        <div style="margin-top:8px"><button class="btn" id="btn-batch-add">解析并添加</button></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <h2 style="margin:0">账号列表</h2>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" id="btn-refresh-accounts">刷新</button>
+        <button class="btn sm" id="btn-auth-selected">授权选中账号</button>
+        <button class="btn ghost sm" id="btn-auth-all">授权全部未成功</button>
+      </div>
+      <table>
+        <thead><tr>
+          <th style="width:28px"><input type="checkbox" id="chk-all" style="width:auto"></th>
+          <th>邮箱</th><th>状态</th><th>套餐 / 账号ID</th><th>过期时间</th><th>操作</th>
+        </tr></thead>
+        <tbody id="accounts-body"><tr><td colspan="6" class="muted">加载中...</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 快速登录 -->
+  <section id="tab-quick" class="hidden">
+    <div class="card">
+      <h2>一键授权（不入库，直接返回 token）</h2>
+      <div class="row">
+        <div class="field"><label>邮箱</label><input id="q-email" placeholder="name@example.com" /></div>
+        <div class="field"><label>密码</label><input id="q-password" type="password" /></div>
+        <div class="field"><label>2FA secret</label><input id="q-totp" /></div>
+        <div class="field"><label>代理 (可选)</label><input id="q-proxy" /></div>
+        <div class="field" style="flex:0 0 170px"><label>Workspace</label>
+          <select id="q-ws"><option value="auto" selected>自动 (优先 team)</option><option value="team">team (organization)</option><option value="personal">personal</option></select>
+        </div>
+        <button class="btn" id="btn-quick">开始授权</button>
+      </div>
+      <div id="q-result" style="margin-top:14px"></div>
+    </div>
+  </section>
+
+  <!-- 任务日志 -->
+  <section id="tab-jobs" class="hidden">
+    <div class="card">
+      <div class="toolbar">
+        <h2 style="margin:0">任务记录</h2>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" id="btn-refresh-jobs">刷新</button>
+      </div>
+      <table>
+        <thead><tr><th>#</th><th>邮箱</th><th>状态</th><th>消息</th><th>开始</th><th>结束</th><th></th></tr></thead>
+        <tbody id="jobs-body"><tr><td colspan="7" class="muted">暂无任务</td></tr></tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2 id="log-title">实时日志</h2>
+      <div class="logview" id="log-view">选择一个任务查看日志</div>
+    </div>
+  </section>
+
+  <!-- 导出 / 刷新 -->
+  <section id="tab-export" class="hidden">
+    <div class="card">
+      <h2>导出 token（sub2api 可导入格式）</h2>
+      <div class="row">
+        <div class="field"><label>账号 ID（逗号分隔，留空导出全部已成功账号）</label><input id="e-ids" placeholder="例如 1,2,3" /></div>
+        <button class="btn" id="btn-load-export">生成预览</button>
+        <button class="btn ghost" id="btn-download-export">下载 JSON</button>
+      </div>
+      <textarea id="e-preview" style="margin-top:12px; min-height:260px" readonly></textarea>
+    </div>
+    <div class="card">
+      <h2>刷新 refresh_token</h2>
+      <div class="row">
+        <div class="field" style="flex:1 1 400px"><label>refresh_token</label><input id="r-token" /></div>
+        <div class="field"><label>代理 (可选)</label><input id="r-proxy" /></div>
+        <button class="btn" id="btn-refresh-token">刷新</button>
+      </div>
+      <div id="r-result" style="margin-top:12px"></div>
+    </div>
+  </section>
+</main>
+
+<!-- 账号详情/编辑弹窗 -->
+<div class="modal-mask" id="modal-mask">
+  <div class="modal" id="modal-content"></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+let accountsCache = [];
+let currentLogJob = null;
+let logTimer = null;
+let jobsTimer = null;
+
+function toast(msg, ms = 2200) {
+  const t = $("#toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", ms);
+}
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const ct = res.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await res.json() : await res.text();
+  if (!res.ok) {
+    const msg = (data && data.detail) ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : String(data);
+    throw new Error(msg);
+  }
+  return data;
+}
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function fmtTime(ts) { if (!ts) return "-"; const d = new Date(ts * 1000); return d.toLocaleString("zh-CN", { hour12: false }); }
+function badge(status) { return `<span class="badge b-${esc(status)}">${esc(status)}</span>`; }
+
+// ---------------- tabs ----------------
+$$(".tabs button").forEach(b => b.onclick = () => {
+  $$(".tabs button").forEach(x => x.classList.toggle("active", x === b));
+  for (const id of ["accounts", "quick", "jobs", "export"]) $("#tab-" + id).classList.toggle("hidden", id !== b.dataset.tab);
+  if (b.dataset.tab === "jobs") { loadJobs(); startJobsPoll(); } else stopJobsPoll();
+});
+
+// ---------------- accounts ----------------
+let lastAccountsSig = "";
+async function loadAccounts(force = false) {
+  try {
+    const fresh = await api("/api/accounts");
+    accountsCache = fresh;
+    // 弹窗打开时不动表格，避免打断操作；数据未变化时不重绘，避免刷新打断点击
+    const sig = JSON.stringify(fresh.map(a => [a.id, a.status, a.error, a.plan_type, a.chatgpt_account_id, a.expires_at, a.has_totp, a.prefer_workspace]));
+    if (!force && (sig === lastAccountsSig || $("#modal-mask").style.display === "flex")) return;
+    lastAccountsSig = sig;
+    const body = $("#accounts-body");
+    if (!accountsCache.length) { body.innerHTML = `<tr><td colspan="6" class="muted">还没有账号，先在上方添加</td></tr>`; return; }
+    body.innerHTML = accountsCache.map(a => `
+      <tr>
+        <td><input type="checkbox" class="acc-chk" data-id="${a.id}" style="width:auto"></td>
+        <td><b>${esc(a.email)}</b><div class="muted mono">#${a.id}${a.has_totp ? "" : ' · <span style="color:var(--yellow)">无2FA</span>'}</div></td>
+        <td>${badge(a.status)}${a.error ? `<div class="muted" style="font-size:11px;max-width:260px">${esc(a.error)}</div>` : ""}</td>
+        <td>${esc(a.plan_type || "-")}<div class="muted mono" style="font-size:11px">${esc(a.chatgpt_account_id || "")}</div></td>
+        <td class="mono" style="font-size:11px">${a.expires_at ? fmtTime(a.expires_at) + (a.token_expired ? "<br><span style='color:var(--red)'>已过期</span>" : "") : "-"}</td>
+        <td><div class="actions">
+          <button class="btn sm" onclick="authorizeOne(${a.id})">授权</button>
+          <button class="btn ghost sm" onclick="showTokens(${a.id})">Token</button>
+          <button class="btn ghost sm" onclick="editAccount(${a.id})">编辑</button>
+          <button class="btn danger sm" onclick="deleteAccount(${a.id})">删除</button>
+        </div></td>
+      </tr>`).join("");
+  } catch (e) { toast("加载失败: " + e.message); }
+}
+
+$("#btn-add").onclick = async () => {
+  const body = {
+    email: $("#f-email").value.trim(), password: $("#f-password").value,
+    totp_secret: $("#f-totp").value.trim(), proxy: $("#f-proxy").value.trim(),
+    prefer_workspace: $("#f-ws").value,
+  };
+  if (!body.email) return toast("请填邮箱");
+  try {
+    await api("/api/accounts", { method: "POST", body: JSON.stringify(body) });
+    $("#f-email").value = ""; $("#f-password").value = ""; $("#f-totp").value = ""; $("#f-proxy").value = "";
+    toast("已添加"); loadAccounts(true);
+  } catch (e) { toast("添加失败: " + e.message, 3500); }
+};
+$("#btn-batch-input").onclick = () => $("#batch-box").classList.toggle("hidden");
+$("#btn-batch-add").onclick = async () => {
+  const lines = $("#batch-text").value.split("\n").map(s => s.trim()).filter(Boolean);
+  let ok = 0, fail = [];
+  for (const line of lines) {
+    const p = line.split(/----|\t|,/).map(s => s.trim());
+    if (p.length < 3) { fail.push(line.slice(0, 30) + " (格式不足)"); continue; }
+    try {
+      await api("/api/accounts", { method: "POST", body: JSON.stringify({ email: p[0], password: p[1], totp_secret: p[2], proxy: p[3] || "", prefer_workspace: "auto" }) });
+      ok++;
+    } catch (e) { fail.push(p[0] + " (" + e.message + ")"); }
+  }
+  toast(`添加 ${ok} 个，失败 ${fail.length} 个` + (fail.length ? "：" + fail.slice(0, 3).join("; ") : ""), 4000);
+  $("#batch-text").value = ""; loadAccounts(true);
+};
+$("#btn-refresh-accounts").onclick = () => loadAccounts(true);
+$("#chk-all").onchange = (e) => $$(".acc-chk").forEach(c => c.checked = e.target.checked);
+
+window.authorizeOne = async (id) => {
+  try { const r = await api(`/api/accounts/${id}/authorize`, { method: "POST" });
+    toast(`任务 #${r.job_id} 已提交`); loadAccounts(); pollAccount(id); } catch (e) { toast("失败: " + e.message); }
+};
+async function pollAccount(id) {
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 1500));
+    const a = accountsCache.find(x => x.id === id);
+    if (!a || a.status !== "running") { lastAccountsSig = ""; loadAccounts(true); break; }
+    await loadAccounts();
+  }
+  lastAccountsSig = ""; loadAccounts(true);
+}
+$("#btn-auth-selected").onclick = async () => {
+  const ids = $$(".acc-chk:checked").map(c => +c.dataset.id);
+  if (!ids.length) return toast("先勾选账号");
+  try { const r = await api("/api/authorize/batch", { method: "POST", body: JSON.stringify({ ids }) });
+    toast(`已提交 ${r.jobs.length} 个任务`); loadAccounts(); } catch (e) { toast("失败: " + e.message); }
+};
+$("#btn-auth-all").onclick = async () => {
+  const ids = accountsCache.filter(a => a.status !== "success" && a.has_password).map(a => a.id);
+  if (!ids.length) return toast("没有需要授权的账号");
+  try { const r = await api("/api/authorize/batch", { method: "POST", body: JSON.stringify({ ids }) });
+    toast(`已提交 ${r.jobs.length} 个任务`); loadAccounts(); } catch (e) { toast("失败: " + e.message); }
+};
+
+window.deleteAccount = async (id) => {
+  if (!confirm("确定删除该账号？")) return;
+  try { await api(`/api/accounts/${id}`, { method: "DELETE" }); loadAccounts(true); } catch (e) { toast("失败: " + e.message); }
+};
+
+// ---------------- modal ----------------
+function openModal(html) { $("#modal-content").innerHTML = html; $("#modal-mask").style.display = "flex"; }
+$("#modal-mask").onclick = (e) => { if (e.target.id === "modal-mask") $("#modal-mask").style.display = "none"; };
+
+window.showTokens = async (id) => {
+  try {
+    const t = await api(`/api/accounts/${id}/tokens`);
+    openModal(`
+      <h3>账号 #${id} · ${esc(t.email)}</h3>
+      <div class="kv">
+        <div class="k">plan_type</div><div>${esc(t.plan_type || "-")}</div>
+        <div class="k">chatgpt_account_id</div><div class="mono">${esc(t.chatgpt_account_id || "-")}</div>
+        <div class="k">过期时间</div><div>${t.expires_at ? fmtTime(t.expires_at) : "-"}</div>
+      </div>
+      <div class="muted" style="margin:6px 0 4px">access_token</div><div class="tok">${esc(t.access_token || "-")}</div>
+      <div class="muted" style="margin:8px 0 4px">refresh_token</div><div class="tok">${esc(t.refresh_token || "-")}</div>
+      <div class="muted" style="margin:8px 0 4px">id_token</div><div class="tok">${esc(t.id_token || "-")}</div>
+      <div style="margin-top:14px; display:flex; gap:8px; flex-wrap:wrap">
+        <button class="btn sm" onclick="copyText(${JSON.stringify(t.export).replace(/"/g, "&quot;")})">复制 sub2api 导入 JSON</button>
+        <button class="btn ghost sm" onclick="copyRaw(${JSON.stringify(t.access_token)})">复制 access_token</button>
+        <button class="btn ghost sm" onclick="copyRaw(${JSON.stringify(t.refresh_token)})">复制 refresh_token</button>
+      </div>`);
+  } catch (e) { toast("失败: " + e.message); }
+};
+window.copyText = (obj) => { navigator.clipboard.writeText(JSON.stringify(obj, null, 2)); toast("已复制"); };
+window.copyRaw = (s) => { navigator.clipboard.writeText(s); toast("已复制"); };
+
+window.editAccount = (id) => {
+  const a = accountsCache.find(x => x.id === id);
+  if (!a) return;
+  openModal(`
+    <h3>编辑账号 #${id} · ${esc(a.email)}</h3>
+    <div class="row" style="flex-direction:column">
+      <div class="field"><label>密码（留空=不修改）</label><input id="m-password" type="password" placeholder="${a.has_password ? "已设置" : "未设置"}"></div>
+      <div class="field"><label>2FA secret（留空=不修改）</label><input id="m-totp" placeholder="${a.has_totp ? "已设置" : "未设置"}"></div>
+      <div class="field"><label>代理</label><input id="m-proxy" value="${esc(a.proxy || "")}"></div>
+      <div class="field"><label>Workspace</label>
+        <select id="m-ws">
+          <option value="auto">自动 (优先 team)</option>
+          <option value="team">team (organization)</option>
+          <option value="personal">personal</option>
+          <option value="${esc(a.prefer_workspace)}" ${["auto","personal","organization","team",""].includes(a.prefer_workspace) ? "" : "selected"}>${esc(a.prefer_workspace)} (指定ID)</option>
+        </select></div>
+    </div>
+    <div style="margin-top:14px"><button class="btn" id="m-save">保存</button></div>`);
+  $("#m-save").onclick = async () => {
+    const body = { proxy: $("#m-proxy").value.trim(), prefer_workspace: $("#m-ws").value };
+    if ($("#m-password").value) body.password = $("#m-password").value;
+    if ($("#m-totp").value.trim()) body.totp_secret = $("#m-totp").value.trim();
+    try { await api(`/api/accounts/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+      $("#modal-mask").style.display = "none"; toast("已保存"); lastAccountsSig = ""; loadAccounts(true); } catch (e) { toast("失败: " + e.message); }
+  };
+};
+
+// ---------------- quick login ----------------
+$("#btn-quick").onclick = async () => {
+  const body = { email: $("#q-email").value.trim(), password: $("#q-password").value, totp_secret: $("#q-totp").value.trim(),
+    proxy: $("#q-proxy").value.trim(), prefer_workspace: $("#q-ws").value };
+  const btn = $("#btn-quick"); btn.disabled = true; btn.textContent = "授权中...";
+  $("#q-result").innerHTML = `<div class="muted">正在执行授权流程，请稍候...</div>`;
+  try {
+    const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json();
+    const logs = (data.logs || []).join("\n");
+    if (!data.ok) {
+      $("#q-result").innerHTML = `<div style="color:var(--red);margin-bottom:8px">失败: ${esc(JSON.stringify(data.error))}</div><div class="logview">${esc(logs)}</div>`;
+    } else {
+      const ex = data.export;
+      $("#q-result").innerHTML = `
+        <div class="kv">
+          <div class="k">邮箱</div><div>${esc(ex.email)} (${esc(ex.name)})</div>
+          <div class="k">plan_type</div><div>${esc(ex.plan_type)}</div>
+          <div class="k">chatgpt_account_id</div><div class="mono">${esc(ex.chatgpt_account_id)}</div>
+          <div class="k">过期时间</div><div>${fmtTime(ex.exp)}</div>
+        </div>
+        <div class="logview" style="margin-bottom:10px">${esc(logs)}</div>
+        <div class="muted" style="margin:6px 0 4px">access_token</div><div class="tok">${esc(ex.access_token)}</div>
+        <div class="muted" style="margin:8px 0 4px">refresh_token</div><div class="tok">${esc(ex.refresh_token)}</div>
+        <div style="margin-top:12px"><button class="btn sm" onclick='copyRaw(${JSON.stringify(JSON.stringify(ex, null, 2))})'>复制 sub2api 导入 JSON</button></div>`;
+    }
+  } catch (e) { $("#q-result").innerHTML = `<div style="color:var(--red)">请求失败: ${esc(e.message)}</div>`; }
+  btn.disabled = false; btn.textContent = "开始授权";
+};
+
+// ---------------- jobs ----------------
+async function loadJobs() {
+  try {
+    const jobs = await api("/api/jobs");
+    const body = $("#jobs-body");
+    if (!jobs.length) { body.innerHTML = `<tr><td colspan="7" class="muted">暂无任务</td></tr>`; return; }
+    body.innerHTML = jobs.map(j => `
+      <tr>
+        <td>#${j.id}</td><td>${esc(j.email)}</td><td>${badge(j.status)}</td>
+        <td style="max-width:340px">${esc(j.message)}</td>
+        <td class="mono" style="font-size:11px">${fmtTime(j.started_at)}</td>
+        <td class="mono" style="font-size:11px">${fmtTime(j.finished_at)}</td>
+        <td><button class="btn ghost sm" onclick="viewJob(${j.id})">日志</button></td>
+      </tr>`).join("");
+  } catch (e) { /* ignore */ }
+}
+window.viewJob = async (id) => {
+  currentLogJob = id; $("#log-title").textContent = `实时日志 · 任务 #${id}`;
+  const j = await api(`/api/jobs/${id}`);
+  $("#log-view").textContent = (j.logs || []).join("\n") || "(暂无日志)";
+  $("#log-view").scrollTop = $("#log-view").scrollHeight;
+};
+function startJobsPoll() {
+  stopJobsPoll();
+  jobsTimer = setInterval(async () => {
+    await loadJobs();
+    if (currentLogJob) {
+      try { const j = await api(`/api/jobs/${currentLogJob}`);
+        const el = $("#log-view"); el.textContent = (j.logs || []).join("\n") || "(暂无日志)"; el.scrollTop = el.scrollHeight;
+      } catch (e) {}
+    }
+  }, 1500);
+}
+function stopJobsPoll() { if (jobsTimer) { clearInterval(jobsTimer); jobsTimer = null; } }
+$("#btn-refresh-jobs").onclick = loadJobs;
+
+// ---------------- export / refresh ----------------
+$("#btn-load-export").onclick = async () => {
+  try {
+    const ids = $("#e-ids").value.trim();
+    const res = await fetch("/api/export" + (ids ? "?ids=" + encodeURIComponent(ids) : ""));
+    const data = await res.json();
+    $("#e-preview").value = JSON.stringify(data, null, 2);
+    toast(`共 ${data.length} 条`);
+  } catch (e) { toast("失败: " + e.message); }
+};
+$("#btn-download-export").onclick = () => {
+  const ids = $("#e-ids").value.trim();
+  window.location.href = "/api/export" + (ids ? "?ids=" + encodeURIComponent(ids) : "");
+};
+$("#btn-refresh-token").onclick = async () => {
+  try {
+    const data = await api("/api/refresh", { method: "POST", body: JSON.stringify({ refresh_token: $("#r-token").value.trim(), proxy: $("#r-proxy").value.trim() }) });
+    $("#r-result").innerHTML = `<div class="tok">${esc(JSON.stringify(data.tokens, null, 2))}</div>`;
+    toast("刷新成功");
+  } catch (e) { $("#r-result").innerHTML = `<div style="color:var(--red)">${esc(e.message)}</div>`; }
+};
+
+loadAccounts();
+setInterval(() => { if (!$("#tab-accounts").classList.contains("hidden")) loadAccounts(); }, 4000);
+</script>
+</body>
+</html>
