@@ -77,6 +77,8 @@ python app.py --port 8787
 | 席位统计 | `GET /accounts/{ws}/users/seat_type_counts` |
 | 订阅/席位容量 | `GET /subscriptions?account_id={ws}` |
 
+`seat_type` 取值：`prolite`=高级席位(Premium，默认) / `default`=标准席位 / `usage_based`=按量 / `automation`；席位容量见 `GET admin.openai.com/api/workspaces/{ws}/billing/premium-seat-capacity`（`seat_capacity[].type`），`prolite.paid` 为已购高级席位数。
+
 请求头需要 `Authorization: Bearer <access_token>` 与 `chatgpt-account-id: <workspace_id>`，token 必须是该 workspace 的 owner/admin。
 账号 token 过期时会用 refresh_token 自动刷新。
 

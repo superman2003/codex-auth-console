@@ -146,7 +146,7 @@ class TeamAPI:
                 return it
         return None
 
-    def invite(self, emails: list[str], role: str = "standard-user", seat_type: str = "default",
+    def invite(self, emails: list[str], role: str = "standard-user", seat_type: str = "prolite",
                resend_emails: bool = True) -> dict[str, Any]:
         body = {
             "email_addresses": [e.strip() for e in emails if e.strip()],
@@ -530,7 +530,7 @@ class TeamScheduler:
                 continue
             try:
                 res = api.invite([seat["email"]], role=cfg.get("role") or "standard-user",
-                                 seat_type=cfg.get("seat_type") or "default", resend_emails=True)
+                                 seat_type=cfg.get("seat_type") or "prolite", resend_emails=True)
             except TeamError as exc:
                 db.team_update_seat(seat["id"], status="failed", note=str(exc)[:300])
                 db.team_log(cfg_id, "invite_failed", seat["email"], str(exc)[:300])
@@ -595,7 +595,7 @@ class TeamScheduler:
                     continue
                 try:
                     res = api.invite([seat["email"]], role=cfg.get("role") or "standard-user",
-                                     seat_type=cfg.get("seat_type") or "default", resend_emails=True)
+                                     seat_type=cfg.get("seat_type") or "prolite", resend_emails=True)
                 except TeamError as exc:
                     db.team_update_seat(seat["id"], status="failed", note=str(exc)[:300])
                     db.team_log(cfg_id, "invite_failed", seat["email"], str(exc)[:300])
@@ -629,7 +629,7 @@ def team_invite_now(cfg: dict[str, Any], emails: list[str], ttl_seconds: Optiona
     api = build_api(cfg)
     ttl = int(ttl_seconds if ttl_seconds is not None else (cfg.get("seat_ttl_seconds") or 0))
     res = api.invite(emails, role=cfg.get("role") or "standard-user",
-                     seat_type=cfg.get("seat_type") or "default", resend_emails=True)
+                     seat_type=cfg.get("seat_type") or "prolite", resend_emails=True)
     now = int(time.time())
     invites = {i.get("email_address", "").lower(): i for i in (res.get("account_invites") or [])}
     already = {e.lower() for e in (res.get("already_member_emails") or [])}

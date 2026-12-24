@@ -174,8 +174,8 @@
         <div class="field" style="flex:1 1 220px"><label>workspace_id（留空=用账号的）</label><input id="t-ws" placeholder="留空自动"></div>
         <div class="field" style="flex:0 0 150px"><label>role</label>
           <select id="t-role"><option value="standard-user">standard-user</option><option value="account-admin">account-admin</option></select></div>
-        <div class="field" style="flex:0 0 130px"><label>seat_type</label>
-          <select id="t-seat"><option value="default">default</option><option value="prolite">prolite</option></select></div>
+        <div class="field" style="flex:0 0 150px"><label>seat_type（席位类型）</label>
+          <select id="t-seat"><option value="prolite">prolite（高级席位）</option><option value="default">default（标准席位）</option><option value="usage_based">usage_based（按量）</option></select></div>
         <div class="field" style="flex:0 0 120px"><label>席位有效期(小时)</label><input id="t-ttl" type="number" step="0.1" value="24"></div>
         <div class="field" style="flex:0 0 110px"><label>轮换席位数量</label><input id="t-limit" type="number" value="1"></div>
         <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="t-refill" checked style="width:auto"> 自动补位</label>
@@ -579,7 +579,7 @@ function fillTeamForm(cfg) {
   $("#t-name").value = cfg ? cfg.name || "" : "";
   $("#t-ws").value = cfg ? cfg.workspace_id || "" : "";
   $("#t-role").value = cfg ? cfg.role || "standard-user" : "standard-user";
-  $("#t-seat").value = cfg ? cfg.seat_type || "default" : "default";
+  $("#t-seat").value = cfg ? cfg.seat_type || "prolite" : "prolite";
   $("#t-ttl").value = cfg ? (cfg.seat_ttl_seconds/3600).toFixed(2) : "24";
   $("#t-limit").value = cfg ? cfg.seat_limit : 1;
   $("#t-refill").checked = cfg ? !!cfg.auto_refill : true;
@@ -700,6 +700,11 @@ $("#team-run").onclick = async () => {
   catch (e) { toast("执行失败: " + e.message, 4000); }
 };
 
+function seatName(t) {
+  return { prolite: "高级(prolite)", default: "标准(default)", usage_based: "按量(usage_based)",
+           automation: "automation", view_only: "只读(view_only)" }[t] || t || "-";
+}
+
 async function loadTeamSnapshot() {
   if (!currentTeamId) return;
   const d = await api(`/api/team/${currentTeamId}/snapshot`);
@@ -709,7 +714,7 @@ async function loadTeamSnapshot() {
   const master = me.email || cfg.master_email;
   if (master) meta.push(`母号: <b>${esc(master)}</b> (${esc(me.plan_type || cfg.master_plan || "-")})`);
   if (cfg.has_cookie) meta.push("Cookie 已导入");
-  if (seats.seat_type_counts) meta.push("席位: " + Object.entries(seats.seat_type_counts).map(([k,v])=>`${k}=${v}`).join(" "));
+  if (seats.seat_type_counts) meta.push("席位: " + Object.entries(seats.seat_type_counts).map(([k,v])=>`${seatName(k)}=${v}`).join(" "));
   if (sub.seat_capacity) meta.push("容量: " + sub.seat_capacity.map(s=>`${s.type} ${s.paid}`).join(" / "));
   if (sub.plan_type) meta.push("plan=" + sub.plan_type);
   if (sub.is_delinquent) meta.push(`<span style="color:var(--red)">订阅欠费(delinquent)</span>`);
@@ -725,7 +730,7 @@ async function loadTeamSnapshot() {
     <tr>
       <td><b>${esc(r.email)}</b></td>
       <td>${r.kind === "成员" ? badge("success") : badge("queued")} ${esc(r.kind)}</td>
-      <td>${esc(r.role || "-")} / ${esc(r.seat || "-")}</td>
+      <td>${esc(r.role || "-")} / ${esc(seatName(r.seat))}</td>
       <td class="mono" style="font-size:11px">${esc(r.ts || "-")}</td>
       <td><div class="actions">
         <button class="btn sm" onclick="teamScheduleKick(${jsq(r.email)})">定时踢出</button>
