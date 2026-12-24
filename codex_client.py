@@ -291,6 +291,7 @@ class CodexAuthClient:
         self.mfa_factor_id: str = ""
         self.workspaces: list[dict[str, Any]] = []
         self.code: str = ""
+        self.egress_ip: str = ""
 
     # -- 内部工具 ------------------------------------------------------------
     def _api_headers(self, sentinel_flow: Optional[str] = None, accept: str = "application/json") -> dict[str, str]:
@@ -341,6 +342,13 @@ class CodexAuthClient:
         if nav:
             self.nav_id = nav
         self.log(f"[1/7] authorize -> {resp.status_code} {resp.url.split('?')[0]} (oai-did={self.did})")
+        try:
+            eu = self.session.get("https://api.ipify.org", timeout=10)
+            if eu.status_code == 200 and eu.text.strip():
+                self.egress_ip = eu.text.strip()
+                self.log(f"      出口 IP: {self.egress_ip}")
+        except Exception:  # noqa: BLE001
+            pass
         if resp.status_code >= 400:
             raise AuthError(f"authorize 失败: HTTP {resp.status_code}", status=resp.status_code, step="authorize")
         return url

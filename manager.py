@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 import db
 from codex_client import AuthError, CodexAuthClient, extract_user_info, refresh_tokens
+from proxy_chain import ProxyLease, get_local_proxy, test_proxy
 
 try:
     import pyotp
@@ -64,6 +65,9 @@ class JobManager:
             lines = list(self._logs[job_id])
         db.update_job(job_id, logs=lines, message=msg)
 
+    def test_proxy(self, spec: str, rotate_sid: bool = False) -> dict[str, Any]:
+        return test_proxy(spec, rotate_sid=rotate_sid)
+
     def get_live_logs(self, job_id: int) -> list[str]:
         with self._lock:
             return list(self._logs.get(job_id, []))
@@ -114,34 +118,59 @@ class JobManager:
                 self._running.discard(account_id)
 
     def _authorize(self, job_id: int, acc: dict[str, Any]):
-        proxy = acc.get("proxy") or None
-        client = CodexAuthClient(proxy=proxy, log=lambda m: self._log(job_id, m))
         prefer = acc.get("prefer_workspace") or ""
         workspace_id: Optional[str] = None
         prefer_kind = ""
-        if prefer and prefer not in ("auto", "personal", "organization"):
+        if prefer and prefer not in ("auto", "personal", "organization", "team"):
             workspace_id = prefer
         elif prefer in ("personal", "organization", "team"):
             prefer_kind = "organization" if prefer == "team" else prefer
 
-        self._log(job_id, f"开始授权 {acc['email']} (proxy={'yes' if proxy else 'no'})")
-        res = client.login(
-            acc["email"], acc["password"],
-            lambda: totp_now(acc["totp_secret"]),
-            workspace_id=workspace_id, prefer_kind=prefer_kind,
-        )
-        u = res.user
-        exp = u.get("exp") or (int(time.time()) + res.expires_in)
-        db.update_account(
-            acc["id"], status="success", error="",
-            email_name=u.get("name", ""), plan_type=u.get("plan_type", ""),
-            chatgpt_account_id=u.get("chatgpt_account_id", ""),
-            chatgpt_user_id=u.get("chatgpt_user_id", ""),
-            organization_id=u.get("organization_id", ""),
-            access_token=res.access_token, refresh_token=res.refresh_token,
-            id_token=res.id_token, expires_at=int(exp),
-        )
-        return res
+        spec = (acc.get("proxy") or "auto").strip() or "auto"
+        rotate = bool(acc.get("rotate_sid"))
+        self._log(job_id, f"开始授权 {acc['email']} (代理={spec}{' +轮换sid' if rotate else ''})")
+        with ProxyLease(spec, rotate_sid=rotate) as proxy_url:
+            lease_desc = ""
+            try:
+                # 记录本次代理描述
+                if proxy_url is None:
+                    lease_desc = "direct(no proxy)"
+                else:
+                    from proxy_chain import parse_proxy
+                    try:
+                        up = parse_proxy(spec) if spec.lower() not in ("auto", "local", "direct", "none") else None
+                        lease_desc = f"upstream={up.host}:{up.port} " if up else ""
+                        lease_desc += f"relay={proxy_url}"
+                    except Exception:  # noqa: BLE001
+                        lease_desc = f"relay={proxy_url}"
+            except Exception:  # noqa: BLE001
+                lease_desc = str(proxy_url)
+            self._log(job_id, f"代理链路: {lease_desc}")
+            client = CodexAuthClient(proxy=proxy_url, log=lambda m: self._log(job_id, m))
+            try:
+                res = client.login(
+                    acc["email"], acc["password"],
+                    lambda: totp_now(acc["totp_secret"]),
+                    workspace_id=workspace_id, prefer_kind=prefer_kind,
+                )
+            except Exception as exc:
+                db.update_job(job_id, proxy_desc=lease_desc)
+                raise
+            u = res.user
+            exp = u.get("exp") or (int(time.time()) + res.expires_in)
+            ip = client.egress_ip
+            db.update_account(
+                acc["id"], status="success", error="",
+                email_name=u.get("name", ""), plan_type=u.get("plan_type", ""),
+                chatgpt_account_id=u.get("chatgpt_account_id", ""),
+                chatgpt_user_id=u.get("chatgpt_user_id", ""),
+                organization_id=u.get("organization_id", ""),
+                access_token=res.access_token, refresh_token=res.refresh_token,
+                id_token=res.id_token, expires_at=int(exp),
+                last_proxy_ip=ip, last_proxy_desc=lease_desc,
+            )
+            db.update_job(job_id, proxy_desc=lease_desc, proxy_ip=ip)
+            return res
 
     # ---- refresh ----
     def refresh(self, account_id: int) -> dict[str, Any]:
@@ -150,7 +179,8 @@ class JobManager:
             raise ValueError("账号不存在")
         if not acc.get("refresh_token"):
             raise AuthError("该账号没有 refresh_token", step="refresh")
-        data = refresh_tokens(acc["refresh_token"], proxy=acc.get("proxy") or None)
+        with ProxyLease(acc.get("proxy") or "auto", rotate_sid=False) as proxy_url:
+            data = refresh_tokens(acc["refresh_token"], proxy=proxy_url)
         access = data.get("access_token", acc["access_token"])
         refresh = data.get("refresh_token") or acc["refresh_token"]
         idt = data.get("id_token") or acc["id_token"]

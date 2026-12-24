@@ -82,7 +82,8 @@
         <div class="field"><label>邮箱</label><input id="f-email" placeholder="name@example.com" /></div>
         <div class="field"><label>密码</label><input id="f-password" type="password" placeholder="密码" /></div>
         <div class="field"><label>2FA secret (base32)</label><input id="f-totp" placeholder="例如 JBSWY3DPEHPK3PXP" /></div>
-        <div class="field"><label>代理 (可选)</label><input id="f-proxy" placeholder="http://127.0.0.1:7890" /></div>
+        <div class="field"><label>代理（留空=默认）</label><input id="f-proxy" placeholder="留空=使用默认代理" /></div>
+        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="f-rotate" style="width:auto"> 轮换sid</label>
         <div class="field" style="flex:0 0 170px"><label>Workspace</label>
           <select id="f-ws">
             <option value="auto" selected>自动 (优先 team)</option>
@@ -94,10 +95,25 @@
         <button class="btn ghost" id="btn-batch-input">批量导入</button>
       </div>
       <div id="batch-box" class="hidden" style="margin-top:12px">
-        <div class="field"><label>每行一个：邮箱----密码----2FAsecret [----proxy]</label>
+        <div class="field"><label>每行一个：邮箱----密码----2FAsecret [----proxy]（proxy 留空则用默认代理）</label>
           <textarea id="batch-text" placeholder="a@example.com----password----TOTPSECRET"></textarea></div>
         <div style="margin-top:8px"><button class="btn" id="btn-batch-add">解析并添加</button></div>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>代理设置</h2>
+      <div class="row">
+        <div class="field" style="flex:1 1 320px"><label>上游代理（支持 host:port:user:pass / user:pass@host:port / http://... / socks5://...）</label>
+          <input id="px-input" placeholder="proxy.example.com:3010:user-region-US-sid-xxxx:pass；留空=auto（自动检测本地代理）" /></div>
+        <div class="field" style="flex:0 0 150px"><label>本地中转</label>
+          <select id="px-local"><option value="auto" selected>自动探测本地代理</option><option value="direct">不经过本地代理</option></select></div>
+        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="px-rotate" style="width:auto"> 每次授权轮换 sid</label>
+        <button class="btn ghost" id="px-detect">检测本地代理</button>
+        <button class="btn" id="px-test">测试链路</button>
+        <button class="btn ghost" id="px-save-default">设为默认</button>
+      </div>
+      <div id="px-result" class="muted" style="margin-top:10px;font-size:12px"></div>
     </div>
 
     <div class="card">
@@ -126,7 +142,8 @@
         <div class="field"><label>邮箱</label><input id="q-email" placeholder="name@example.com" /></div>
         <div class="field"><label>密码</label><input id="q-password" type="password" /></div>
         <div class="field"><label>2FA secret</label><input id="q-totp" /></div>
-        <div class="field"><label>代理 (可选)</label><input id="q-proxy" /></div>
+        <div class="field"><label>代理（留空=默认）</label><input id="q-proxy" placeholder="留空=使用默认代理" /></div>
+        <label style="display:flex;gap:6px;align-items:center;padding-bottom:9px;font-size:12px;color:var(--muted);white-space:nowrap"><input type="checkbox" id="q-rotate" style="width:auto"> 轮换sid</label>
         <div class="field" style="flex:0 0 170px"><label>Workspace</label>
           <select id="q-ws"><option value="auto" selected>自动 (优先 team)</option><option value="team">team (organization)</option><option value="personal">personal</option></select>
         </div>
@@ -170,7 +187,7 @@
       <h2>刷新 refresh_token</h2>
       <div class="row">
         <div class="field" style="flex:1 1 400px"><label>refresh_token</label><input id="r-token" /></div>
-        <div class="field"><label>代理 (可选)</label><input id="r-proxy" /></div>
+        <div class="field"><label>代理（留空=默认）</label><input id="r-proxy" placeholder="留空=使用默认代理" /></div>
         <button class="btn" id="btn-refresh-token">刷新</button>
       </div>
       <div id="r-result" style="margin-top:12px"></div>
@@ -186,6 +203,16 @@
 
 <script>
 const $ = (s) => document.querySelector(s);
+const PROXY_KEY = "codex_default_proxy";
+function getDefaultProxy() {
+  try { const p = JSON.parse(localStorage.getItem(PROXY_KEY) || "{}"); return { proxy: p.proxy || "", rotate_sid: !!p.rotate_sid, local: p.local || "auto" }; }
+  catch (e) { return { proxy: "", rotate_sid: false, local: "auto" }; }
+}
+function setDefaultProxy(p) { localStorage.setItem(PROXY_KEY, JSON.stringify(p)); }
+function effectiveProxy(rawProxy, rawRotate) {
+  const d = getDefaultProxy();
+  return { proxy: (rawProxy || "").trim() || d.proxy || "auto", rotate_sid: !!rawRotate || !!d.rotate_sid };
+}
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 let accountsCache = [];
 let currentLogJob = null;
@@ -224,7 +251,7 @@ async function loadAccounts(force = false) {
     const fresh = await api("/api/accounts");
     accountsCache = fresh;
     // 弹窗打开时不动表格，避免打断操作；数据未变化时不重绘，避免刷新打断点击
-    const sig = JSON.stringify(fresh.map(a => [a.id, a.status, a.error, a.plan_type, a.chatgpt_account_id, a.expires_at, a.has_totp, a.prefer_workspace]));
+    const sig = JSON.stringify(fresh.map(a => [a.id, a.status, a.error, a.plan_type, a.chatgpt_account_id, a.expires_at, a.has_totp, a.prefer_workspace, a.proxy, a.rotate_sid, a.last_proxy_ip, a.last_proxy_desc]));
     if (!force && (sig === lastAccountsSig || $("#modal-mask").style.display === "flex")) return;
     lastAccountsSig = sig;
     const body = $("#accounts-body");
@@ -232,7 +259,7 @@ async function loadAccounts(force = false) {
     body.innerHTML = accountsCache.map(a => `
       <tr>
         <td><input type="checkbox" class="acc-chk" data-id="${a.id}" style="width:auto"></td>
-        <td><b>${esc(a.email)}</b><div class="muted mono">#${a.id}${a.has_totp ? "" : ' · <span style="color:var(--yellow)">无2FA</span>'}</div></td>
+        <td><b>${esc(a.email)}</b><div class="muted mono" style="font-size:11px">#${a.id}${a.has_totp ? "" : ' · <span style="color:var(--yellow)">无2FA</span>'} · 代理: ${esc(a.proxy || "auto")}${a.rotate_sid ? " (轮换sid)" : ""}${a.last_proxy_ip ? " · 出口 " + esc(a.last_proxy_ip) : ""}</div></td>
         <td>${badge(a.status)}${a.error ? `<div class="muted" style="font-size:11px;max-width:260px">${esc(a.error)}</div>` : ""}</td>
         <td>${esc(a.plan_type || "-")}<div class="muted mono" style="font-size:11px">${esc(a.chatgpt_account_id || "")}</div></td>
         <td class="mono" style="font-size:11px">${a.expires_at ? fmtTime(a.expires_at) + (a.token_expired ? "<br><span style='color:var(--red)'>已过期</span>" : "") : "-"}</td>
@@ -249,7 +276,9 @@ async function loadAccounts(force = false) {
 $("#btn-add").onclick = async () => {
   const body = {
     email: $("#f-email").value.trim(), password: $("#f-password").value,
-    totp_secret: $("#f-totp").value.trim(), proxy: $("#f-proxy").value.trim(),
+    totp_secret: $("#f-totp").value.trim(),
+    proxy: effectiveProxy($("#f-proxy").value, $("#f-rotate").checked).proxy,
+    rotate_sid: effectiveProxy($("#f-proxy").value, $("#f-rotate").checked).rotate_sid,
     prefer_workspace: $("#f-ws").value,
   };
   if (!body.email) return toast("请填邮箱");
@@ -267,7 +296,8 @@ $("#btn-batch-add").onclick = async () => {
     const p = line.split(/----|\t|,/).map(s => s.trim());
     if (p.length < 3) { fail.push(line.slice(0, 30) + " (格式不足)"); continue; }
     try {
-      await api("/api/accounts", { method: "POST", body: JSON.stringify({ email: p[0], password: p[1], totp_secret: p[2], proxy: p[3] || "", prefer_workspace: "auto" }) });
+      const eff = effectiveProxy(p[3] || "", false);
+      await api("/api/accounts", { method: "POST", body: JSON.stringify({ email: p[0], password: p[1], totp_secret: p[2], proxy: eff.proxy, rotate_sid: eff.rotate_sid, prefer_workspace: "auto" }) });
       ok++;
     } catch (e) { fail.push(p[0] + " (" + e.message + ")"); }
   }
@@ -343,7 +373,8 @@ window.editAccount = (id) => {
     <div class="row" style="flex-direction:column">
       <div class="field"><label>密码（留空=不修改）</label><input id="m-password" type="password" placeholder="${a.has_password ? "已设置" : "未设置"}"></div>
       <div class="field"><label>2FA secret（留空=不修改）</label><input id="m-totp" placeholder="${a.has_totp ? "已设置" : "未设置"}"></div>
-      <div class="field"><label>代理</label><input id="m-proxy" value="${esc(a.proxy || "")}"></div>
+      <div class="field"><label>代理（auto=自动 / direct=直连 / host:port:user:pass / http://...）</label><input id="m-proxy" value="${esc(a.proxy || "")}"></div>
+      <label style="display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)"><input type="checkbox" id="m-rotate" style="width:auto" ${a.rotate_sid ? "checked" : ""}> 每次授权轮换 sid（动态代理）</label>
       <div class="field"><label>Workspace</label>
         <select id="m-ws">
           <option value="auto">自动 (优先 team)</option>
@@ -354,7 +385,7 @@ window.editAccount = (id) => {
     </div>
     <div style="margin-top:14px"><button class="btn" id="m-save">保存</button></div>`);
   $("#m-save").onclick = async () => {
-    const body = { proxy: $("#m-proxy").value.trim(), prefer_workspace: $("#m-ws").value };
+    const body = { proxy: $("#m-proxy").value.trim() || "auto", rotate_sid: $("#m-rotate").checked, prefer_workspace: $("#m-ws").value };
     if ($("#m-password").value) body.password = $("#m-password").value;
     if ($("#m-totp").value.trim()) body.totp_secret = $("#m-totp").value.trim();
     try { await api(`/api/accounts/${id}`, { method: "PATCH", body: JSON.stringify(body) });
@@ -365,7 +396,9 @@ window.editAccount = (id) => {
 // ---------------- quick login ----------------
 $("#btn-quick").onclick = async () => {
   const body = { email: $("#q-email").value.trim(), password: $("#q-password").value, totp_secret: $("#q-totp").value.trim(),
-    proxy: $("#q-proxy").value.trim(), prefer_workspace: $("#q-ws").value };
+    proxy: effectiveProxy($("#q-proxy").value, $("#q-rotate").checked).proxy,
+    rotate_sid: effectiveProxy($("#q-proxy").value, $("#q-rotate").checked).rotate_sid,
+    prefer_workspace: $("#q-ws").value };
   const btn = $("#btn-quick"); btn.disabled = true; btn.textContent = "授权中...";
   $("#q-result").innerHTML = `<div class="muted">正在执行授权流程，请稍候...</div>`;
   try {
@@ -444,12 +477,87 @@ $("#btn-download-export").onclick = () => {
 };
 $("#btn-refresh-token").onclick = async () => {
   try {
-    const data = await api("/api/refresh", { method: "POST", body: JSON.stringify({ refresh_token: $("#r-token").value.trim(), proxy: $("#r-proxy").value.trim() }) });
+    const data = await api("/api/refresh", { method: "POST", body: JSON.stringify({ refresh_token: $("#r-token").value.trim(), proxy: effectiveProxy($("#r-proxy").value, false).proxy }) });
     $("#r-result").innerHTML = `<div class="tok">${esc(JSON.stringify(data.tokens, null, 2))}</div>`;
     toast("刷新成功");
   } catch (e) { $("#r-result").innerHTML = `<div style="color:var(--red)">${esc(e.message)}</div>`; }
 };
 
+// ---------------- proxy panel ----------------
+function maskProxy(v) {
+  if (!v) return "";
+  let m = v.match(/^([^:\/]+:\d+):([^:]+):(.+)$/);
+  if (m) return `${m[1]}:${m[2]}:***`;
+  m = v.match(/^([a-z0-9]+:\/\/)?([^:@]+):([^@]+)@(.+)$/i);
+  if (m) return `${m[1] || ""}${m[2]}:***@${m[4]}`;
+  return v;
+}
+function unmaskProxy(v, real) {
+  if (!real) return v;
+  if (v.includes(":***") || v.includes(":***@")) {
+    let m = v.match(/^([^:\/]+:\d+):([^:]+):\*\*\*$/);
+    if (m) {
+      const rm = real.match(/^([^:\/]+:\d+):[^:]+:(.+)$/);
+      if (rm && rm[1] === m[1]) return `${m[1]}:${m[2]}:${rm[2]}`;
+      // 用户名改了 → 只保留密码
+      const rp = real.split(":");
+      return `${m[1]}:${m[2]}:${rp.slice(3).join(":")}`;
+    }
+    m = v.match(/^([a-z0-9]+:\/\/)?([^:@]+):\*\*\*@(.+)$/i);
+    if (m) {
+      const rm = real.match(/^([a-z0-9]+:\/\/)?([^:@]+):([^@]+)@(.+)$/i);
+      if (rm) return `${m[1] || ""}${m[2]}:${rm[3]}@${m[3]}`;
+    }
+    return real;
+  }
+  return v;
+}
+function initProxyPanel() {
+  const d = getDefaultProxy();
+  const el = $("#px-input");
+  if (el.dataset.dirty !== "1") el.value = maskProxy(d.proxy || "");
+  $("#px-rotate").checked = !!d.rotate_sid;
+  $("#px-local").value = d.local || "auto";
+}
+function proxySpecFromInput() {
+  const d = getDefaultProxy();
+  let raw = $("#px-input").value.trim();
+  if (!raw) return $("#px-local").value === "direct" ? "direct" : "auto";
+  raw = unmaskProxy(raw, d.proxy || "");
+  if (raw.includes(":***")) return "auto"; // 未保存的掩码，无法使用
+  return raw;
+}
+$("#px-input").addEventListener("input", () => { $("#px-input").dataset.dirty = "1"; });
+$("#px-detect").onclick = async () => {
+  $("#px-result").textContent = "检测中...";
+  try {
+    const d = await api("/api/proxy/detect?force=1");
+    $("#px-result").innerHTML = d.found
+      ? `检测到本地代理: <b>${esc(d.proxy)}</b>` + d.candidates.filter(c => c.ok).map(c => ` (${esc(c.source)})`).join("")
+      : `未检测到本地代理（检查了 ${d.candidates.length} 个端口/来源）`;
+  } catch (e) { $("#px-result").textContent = "检测失败: " + e.message; }
+};
+$("#px-test").onclick = async () => {
+  const spec = proxySpecFromInput();
+  $("#px-result").textContent = "测试中（经本地代理转发 + 访问 ipify / auth.openai.com）...";
+  try {
+    const r = await api("/api/proxy/test", { method: "POST", body: JSON.stringify({ proxy: spec, rotate_sid: $("#px-rotate").checked }) });
+    $("#px-result").innerHTML = r.ok
+      ? `<span style="color:var(--green)">✓ 链路可用</span> 出口IP: <b>${esc(r.ip || "-")}</b> · OpenAI: ${r.openai_status} · 耗时 ${r.elapsed_ms}ms · 中转: ${esc(r.relay || "直连")}`
+      : `<span style="color:var(--red)">✗ 测试失败</span> ${esc(r.error || r.ip_error || r.openai_error || JSON.stringify(r))}`;
+  } catch (e) { $("#px-result").textContent = "测试失败: " + e.message; }
+};
+$("#px-save-default").onclick = () => {
+  const d = getDefaultProxy();
+  let v = $("#px-input").value.trim();
+  v = unmaskProxy(v, d.proxy || "");
+  setDefaultProxy({ proxy: v, rotate_sid: $("#px-rotate").checked, local: $("#px-local").value });
+  $("#px-input").dataset.dirty = "0";
+  $("#px-input").value = maskProxy(v);
+  $("#px-result").innerHTML = `<span style="color:var(--green)">已保存为默认代理</span>（新添加的账号/快速登录/刷新都会使用；已有账号请在「编辑」里改）`;
+};
+
+initProxyPanel();
 loadAccounts();
 setInterval(() => { if (!$("#tab-accounts").classList.contains("hidden")) loadAccounts(); }, 4000);
 </script>

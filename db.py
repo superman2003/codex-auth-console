@@ -32,8 +32,9 @@ def _init(c: sqlite3.Connection) -> None:
             email TEXT NOT NULL,
             password TEXT NOT NULL DEFAULT '',
             totp_secret TEXT NOT NULL DEFAULT '',
-            proxy TEXT NOT NULL DEFAULT '',
-            prefer_workspace TEXT NOT NULL DEFAULT '',   -- 空=自动(第一个) / personal / organization / 具体 workspace_id
+            proxy TEXT NOT NULL DEFAULT '',             -- 空/auto=本地自动检测 / direct / host:port:user:pass / http://...
+            rotate_sid INTEGER NOT NULL DEFAULT 0,       -- 1=每次授权随机替换上游 username 里的 sid-xxxx（新会话/IP）
+            prefer_workspace TEXT NOT NULL DEFAULT '',   -- 空=自动(优先 team) / team / personal / 具体 workspace_id
             status TEXT NOT NULL DEFAULT 'pending',       -- pending / running / success / failed
             error TEXT NOT NULL DEFAULT '',
             email_name TEXT NOT NULL DEFAULT '',
@@ -62,7 +63,23 @@ def _init(c: sqlite3.Connection) -> None:
         );
         """
     )
+    _migrate(c)
     c.commit()
+
+
+def _migrate(c: sqlite3.Connection) -> None:
+    cols = {r[1] for r in c.execute("PRAGMA table_info(accounts)").fetchall()}
+    if "rotate_sid" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN rotate_sid INTEGER NOT NULL DEFAULT 0")
+    if "last_proxy_ip" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN last_proxy_ip TEXT NOT NULL DEFAULT ''")
+    if "last_proxy_desc" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN last_proxy_desc TEXT NOT NULL DEFAULT ''")
+    jcols = {r[1] for r in c.execute("PRAGMA table_info(jobs)").fetchall()}
+    if "proxy_desc" not in jcols:
+        c.execute("ALTER TABLE jobs ADD COLUMN proxy_desc TEXT NOT NULL DEFAULT ''")
+    if "proxy_ip" not in jcols:
+        c.execute("ALTER TABLE jobs ADD COLUMN proxy_ip TEXT NOT NULL DEFAULT ''")
 
 
 def now() -> int:
@@ -71,9 +88,9 @@ def now() -> int:
 
 # ---------------------------- accounts ------------------------------------
 ACCOUNT_FIELDS = [
-    "email", "password", "totp_secret", "proxy", "prefer_workspace", "status", "error",
+    "email", "password", "totp_secret", "proxy", "rotate_sid", "prefer_workspace", "status", "error",
     "email_name", "plan_type", "chatgpt_account_id", "chatgpt_user_id", "organization_id",
-    "access_token", "refresh_token", "id_token", "expires_at",
+    "access_token", "refresh_token", "id_token", "expires_at", "last_proxy_ip", "last_proxy_desc",
 ]
 
 
@@ -81,12 +98,13 @@ def add_account(data: dict[str, Any]) -> int:
     with _lock:
         c = conn()
         cur = c.execute(
-            "INSERT INTO accounts(email,password,totp_secret,proxy,prefer_workspace,status,created_at,updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO accounts(email,password,totp_secret,proxy,rotate_sid,prefer_workspace,status,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
             (
                 data.get("email", "").strip(), data.get("password", ""),
-                data.get("totp_secret", "").strip().replace(" ", ""), data.get("proxy", "").strip(),
-                data.get("prefer_workspace", "").strip() or "", "pending", now(), now(),
+                data.get("totp_secret", "").strip().replace(" ", ""), (data.get("proxy") or "").strip(),
+                1 if data.get("rotate_sid") else 0,
+                data.get("prefer_workspace", "").strip() or "auto", "pending", now(), now(),
             ),
         )
         c.commit()
@@ -142,7 +160,7 @@ def create_job(account_id: int, email: str) -> int:
 
 
 def update_job(job_id: int, **fields: Any) -> None:
-    allowed = {"status", "message", "logs", "tokens_json", "started_at", "finished_at"}
+    allowed = {"status", "message", "logs", "tokens_json", "started_at", "finished_at", "proxy_desc", "proxy_ip"}
     fields = {k: v for k, v in fields.items() if k in allowed}
     if "logs" in fields and not isinstance(fields["logs"], str):
         fields["logs"] = json.dumps(fields["logs"], ensure_ascii=False)

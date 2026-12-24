@@ -15,6 +15,7 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 import db
 from codex_client import AuthError, CodexAuthClient, refresh_tokens
 from manager import JobManager, totp_now
+from proxy_chain import ProxyLease, clear_detect_cache, detect_local_proxies, parse_proxy
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -86,7 +87,8 @@ def api_add_account():
             return err(400, f"2FA secret 无效: {exc}")
     aid = db.add_account({
         "email": email, "password": body.get("password") or "", "totp_secret": totp,
-        "proxy": body.get("proxy") or "", "prefer_workspace": body.get("prefer_workspace") or "auto",
+        "proxy": (body.get("proxy") or "auto"), "rotate_sid": 1 if body.get("rotate_sid") else 0,
+        "prefer_workspace": body.get("prefer_workspace") or "auto",
     })
     return jsonify({"id": aid})
 
@@ -101,6 +103,8 @@ def api_patch_account(account_id: int):
     for k in ("password", "totp_secret", "proxy", "prefer_workspace"):
         if body.get(k) is not None:
             fields[k] = (body[k] or "").strip() if k != "password" else body[k]
+    if body.get("rotate_sid") is not None:
+        fields["rotate_sid"] = 1 if body["rotate_sid"] else 0
     if fields.get("totp_secret"):
         try:
             totp_now(fields["totp_secret"])
@@ -181,29 +185,70 @@ def api_job(job_id: int):
 @app.post("/api/login")
 def api_login():
     body = request.get_json(silent=True) or {}
-    proxy = (body.get("proxy") or "").strip() or None
+    spec = (body.get("proxy") or "auto").strip() or "auto"
+    rotate = bool(body.get("rotate_sid"))
     logs: list[str] = []
-    client = CodexAuthClient(proxy=proxy, log=logs.append)
     prefer = (body.get("prefer_workspace") or "").strip()
     workspace_id = prefer if prefer and prefer not in ("auto", "personal", "organization", "team") else None
     prefer_kind = "organization" if prefer == "team" else (prefer if prefer in ("personal", "organization") else "")
     try:
-        res = client.login(body.get("email", "").strip(), body.get("password", ""),
-                           lambda: totp_now(body.get("totp_secret", "")),
-                           workspace_id=workspace_id, prefer_kind=prefer_kind)
+        with ProxyLease(spec, rotate_sid=rotate) as proxy_url:
+            client = CodexAuthClient(proxy=proxy_url, log=logs.append)
+            res = client.login(body.get("email", "").strip(), body.get("password", ""),
+                               lambda: totp_now(body.get("totp_secret", "")),
+                               workspace_id=workspace_id, prefer_kind=prefer_kind)
+            egress_ip = client.egress_ip
     except AuthError as exc:
         return jsonify({"ok": False, "error": exc.to_dict(), "logs": logs}), 400
-    return jsonify({"ok": True, "tokens": res.raw, "export": res.to_export(), "user": res.user, "logs": logs})
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": {"step": "proxy", "message": str(exc)}, "logs": logs}), 400
+    return jsonify({"ok": True, "tokens": res.raw, "export": res.to_export(), "user": res.user, "logs": logs, "egress_ip": egress_ip})
 
 
 @app.post("/api/refresh")
 def api_refresh():
     body = request.get_json(silent=True) or {}
+    spec = (body.get("proxy") or "auto").strip() or "auto"
     try:
-        data = refresh_tokens((body.get("refresh_token") or "").strip(), proxy=(body.get("proxy") or "").strip() or None)
+        with ProxyLease(spec, rotate_sid=False) as proxy_url:
+            data = refresh_tokens((body.get("refresh_token") or "").strip(), proxy=proxy_url)
     except AuthError as exc:
         return err(400, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return err(400, str(exc))
     return jsonify({"ok": True, "tokens": data})
+
+
+# ------------------------------ proxy -------------------------------------
+@app.get("/api/proxy/detect")
+def api_proxy_detect():
+    force = request.args.get("force") in ("1", "true")
+    if force:
+        clear_detect_cache()
+    return jsonify(detect_local_proxies(use_cache=not force))
+
+
+@app.post("/api/proxy/test")
+def api_proxy_test():
+    body = request.get_json(silent=True) or {}
+    spec = (body.get("proxy") or "auto").strip() or "auto"
+    result = manager.test_proxy(spec, rotate_sid=bool(body.get("rotate_sid")))
+    return jsonify(result)
+
+
+@app.post("/api/proxy/parse")
+def api_proxy_parse():
+    body = request.get_json(silent=True) or {}
+    try:
+        spec = parse_proxy(body.get("proxy") or "")
+    except ValueError as exc:
+        return err(400, str(exc))
+    if spec is None:
+        return jsonify({"kind": "none", "normalized": "auto"})
+    return jsonify({
+        "kind": spec.scheme, "normalized": spec.url(), "masked": spec.masked(),
+        "host": spec.host, "port": spec.port, "has_auth": bool(spec.username),
+    })
 
 
 @app.post("/api/accounts/<int:account_id>/refresh")

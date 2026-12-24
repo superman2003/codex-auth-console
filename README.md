@@ -35,6 +35,8 @@ python app.py --port 8787
 # 打开 http://127.0.0.1:8787
 ```
 
+可选依赖：`pip install PySocks`（仅当本地代理是 SOCKS 协议或上游是 SOCKS5 时需要）。
+
 ## 功能
 
 - **账号授权**：添加/批量导入（`邮箱----密码----2FAsecret [----proxy]`）、单个或批量授权、实时日志
@@ -45,19 +47,23 @@ python app.py --port 8787
 
 ### API
 
-- `POST /api/accounts` `{email, password, totp_secret, proxy?, prefer_workspace?}` — 添加账号（`prefer_workspace`: `auto`(默认, 优先 team) / `team` / `personal` / 具体 workspace_id）
+- `POST /api/accounts` `{email, password, totp_secret, proxy?, rotate_sid?, prefer_workspace?}` — 添加账号（`prefer_workspace`: `auto`(默认, 优先 team) / `team` / `personal` / 具体 workspace_id）
 - `POST /api/accounts/{id}/authorize` — 提交授权任务
 - `POST /api/authorize/batch` `{ids:[...]}` — 批量授权
 - `GET /api/jobs`、`GET /api/jobs/{id}` — 任务状态 / 日志
 - `GET /api/accounts/{id}/tokens` — 查看 token
-- `POST /api/login` `{email, password, totp_secret, proxy?, prefer_workspace?}` — 一键授权返回 token
+- `POST /api/login` `{email, password, totp_secret, proxy?, rotate_sid?, prefer_workspace?}` — 一键授权返回 token
 - `POST /api/refresh` `{refresh_token, proxy?}` — 刷新 token
 - `POST /api/accounts/{id}/refresh` — 刷新账号 token
 - `GET /api/export?ids=1,2` — 导出 sub2api 导入 JSON
+- `GET /api/proxy/detect?force=1` — 探测本地代理
+- `POST /api/proxy/test` `{proxy, rotate_sid?}` — 测试代理链路（返回出口 IP、OpenAI 可达性、耗时）
+- `POST /api/proxy/parse` `{proxy}` — 解析/规范化代理字符串
 
 ## 说明
 
 - **workspace 选择**：默认 `auto` 优先选 team（`kind=organization`），没有 team 再选 `personal`，最后取第一个。同一账号选 team 可能返回 `self_serve_business_prolite`，选 `personal` 则是 `free`。`prefer_workspace` 还支持 `team`、`personal` 或直接填 workspace_id。
+- **代理 / 动态代理**：支持上游代理（`host:port:user:pass`、`user:pass@host:port`、`http://...`、`socks5://...`）并**自动经由本地代理端口转发**（CONNECT 链）。本地代理自动探测顺序：环境变量 → Windows 系统代理 → 常见本地端口（7890/7897/10809/1080/...），控制台「检测本地代理」可一键检测，「测试链路」经中转发访问 ipify 与 auth.openai.com 并显示出口 IP。每个授权任务租用一个临时本地中转端口（`127.0.0.1:随机端口`），任务结束即关闭；动态代理勾选「每次授权轮换 sid」后会把 username 中的 `sid-xxxx` 随机替换，每次授权换一个出口 IP（同一任务内 sid 不变，保证全流程同 IP）。账号级 `proxy` 支持：`auto`/空（自动检测本地代理）、`direct`/`none`（直连）、`host:port:user:pass`、`http://...`、`socks5://...`。
 - **2FA**：支持 base32 secret、`otpauth://` URI、或直接填当前 6 位验证码。
 - **打码 API**：当前不需要。若某天 sentinel 强制要求 turnstile/so 校验，可在 `SentinelProvider` 上接入外部 solver。
 - 代理：账号级或请求参数传 `http://host:port` 即可。
@@ -70,3 +76,4 @@ python app.py --port 8787
 - `db.py` — SQLite（`data/codex_auth.db`）
 - `app.py` — Flask Web 控制台 + REST API
 - `static/index.html` — 控制台页面
+- `proxy_chain.py` — 本地代理探测、上游代理经本地端口中转（CONNECT 链）、sid 轮换、代理测试

@@ -1,3 +1,4 @@
 flask>=3.0
 requests>=2.31
 pyotp>=2.9
+PySocks>=1.7 ; python_version >= "3.8"  # 可选：SOCKS 本地/上游代理时使用
