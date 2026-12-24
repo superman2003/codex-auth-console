@@ -291,6 +291,7 @@ class CodexAuthClient:
         self.mfa_factor_id: str = ""
         self.workspaces: list[dict[str, Any]] = []
         self.code: str = ""
+        self.continue_url: str = ""
         self.egress_ip: str = ""
 
     # -- 内部工具 ------------------------------------------------------------
@@ -403,10 +404,66 @@ class CodexAuthClient:
                  f"workspaces={[(w.get('kind'), w.get('name')) for w in self.workspaces]}")
         return data
 
+    # -- 邮箱验证码（IP 风控触发的二次验证） -------------------------------------
+    def send_email_otp(self) -> dict[str, Any]:
+        """触发发送邮箱验证码。page=email_otp_send 时调用（send 端点实测为 POST 空体）。"""
+        headers = self._api_headers("authorize_continue")
+        resp = self.session.post("https://auth.openai.com/api/accounts/email-otp/send",
+                                 headers=headers, json={}, timeout=self.timeout)
+        if resp.status_code == 405:
+            # continue_url 标注 method=GET 的变体
+            resp = self.session.get("https://auth.openai.com/api/accounts/email-otp/send",
+                                    headers=self._api_headers(None, accept="*/*"), timeout=self.timeout)
+        data = self._parse(resp, "email_otp_send")
+        self._save_session(data)
+        self.log(f"[5.5] email-otp/send -> {resp.status_code} page={data.get('page', {}).get('type')}")
+        return data
+
+    def validate_email_otp(self, code: str) -> dict[str, Any]:
+        """提交邮箱验证码（抓包：POST email-otp/validate，sentinel flow=email_otp_validate）。"""
+        headers = self._api_headers("email_otp_validate")
+        resp = self.session.post("https://auth.openai.com/api/accounts/email-otp/validate",
+                                 headers=headers, json={"code": code}, timeout=self.timeout)
+        data = self._parse(resp, "email_otp_validate")
+        self._save_session(data)
+        sess = data.get("oai-client-auth-session") or {}
+        if sess.get("workspaces"):
+            self.workspaces = sess["workspaces"]
+        self.log(f"[5.6] email-otp/validate -> {resp.status_code} page={data.get('page', {}).get('type')} "
+                 f"workspaces={[(w.get('kind'), w.get('name')) for w in self.workspaces]}")
+        return data
+
+    def _handle_email_otp_page(self, data: dict[str, Any],
+                               email_code_provider: Optional[Callable[[], str]]) -> dict[str, Any]:
+        """检查当前 page 是否需要邮箱验证码，需要则发码->取码->验证，返回最新响应。"""
+        page = (data.get("page") or {}).get("type", "")
+        if page == "email_otp_send" or ("email-otp/send" in (self.continue_url or "") and not self._code_from_url(self.continue_url)):
+            data = self.send_email_otp()
+            page = (data.get("page") or {}).get("type", "")
+        if page in ("email_otp_verification", "email_otp_verify") or "email-otp/validate" in (self.continue_url or ""):
+            if not email_code_provider:
+                raise AuthError("该账号要求邮箱验证码（email OTP）验证，但未配置接码方式", step="email_otp")
+            self.log("      需要邮箱验证码，等待接码 API 取码...")
+            code = (email_code_provider() or "").strip()
+            if not code:
+                raise AuthError("接码 API 未取到验证码", step="email_otp")
+            self.log(f"      取到验证码 {code}，提交验证")
+            data = self.validate_email_otp(code)
+        return data
+
     def select_workspace(self, workspace_id: Optional[str] = None, prefer_kind: str = "") -> str:
         """第 6 步：选择 workspace，返回带 code 的回调地址。"""
         if workspace_id is None:
             if not self.workspaces:
+                # 纯个人号没有 workspace 可选：前面步骤若已返回带 code 的 continue_url，直接用它进入第 7 步
+                code = self._code_from_url(self.continue_url)
+                if code:
+                    self.code = code
+                    self.log("[6/7] 无可选 workspace（个人账号），直接使用已返回的 continue_url code")
+                    return self.continue_url
+                if "email-otp" in self.continue_url:
+                    raise AuthError("该账号要求邮箱验证码（email OTP）二次验证，通常为 IP 风控触发；"
+                                    "请换干净的代理 IP 后重试", step="email_otp")
                 raise AuthError("没有可选 workspace", step="workspace_select")
             chosen = None
             if prefer_kind:
@@ -466,16 +523,27 @@ class CodexAuthClient:
     def _save_session(self, data: dict[str, Any]) -> None:
         if isinstance(data.get("oai-client-auth-session"), dict):
             self.auth_session = data["oai-client-auth-session"]
+        if data.get("continue_url"):
+            self.continue_url = data["continue_url"]
+
+    @staticmethod
+    def _code_from_url(url: str) -> str:
+        if not url:
+            return ""
+        return (parse_qs(urlparse(url).query).get("code") or [""])[0]
 
     # -- 一键登录 -------------------------------------------------------------
     def login(self, email: str, password: str, totp_code_provider: Callable[[], str],
-              workspace_id: Optional[str] = None, prefer_kind: str = "") -> AuthResult:
+              workspace_id: Optional[str] = None, prefer_kind: str = "",
+              email_code_provider: Optional[Callable[[], str]] = None) -> AuthResult:
         self.start()
         self.submit_email(email)
-        self.submit_password(password)
+        data = self.submit_password(password)
+        data = self._handle_email_otp_page(data, email_code_provider)
         if self.mfa_factor_id:
             self.issue_mfa_challenge()
-            self.verify_mfa(totp_code_provider())
+            data = self.verify_mfa(totp_code_provider())
+            data = self._handle_email_otp_page(data, email_code_provider)
         self.select_workspace(workspace_id, prefer_kind)
         return self.exchange_code()
 

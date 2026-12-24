@@ -197,9 +197,12 @@ def api_login():
     try:
         with ProxyLease(spec, rotate_sid=rotate) as proxy_url:
             client = CodexAuthClient(proxy=proxy_url, log=logs.append)
+            import mail_provider
             res = client.login(body.get("email", "").strip(), body.get("password", ""),
                                lambda: totp_now(body.get("totp_secret", "")),
-                               workspace_id=workspace_id, prefer_kind=prefer_kind)
+                               workspace_id=workspace_id, prefer_kind=prefer_kind,
+                               email_code_provider=lambda: mail_provider.wait_for_code(
+                                   body.get("email", "").strip(), log=logs.append))
             egress_ip = client.egress_ip
     except AuthError as exc:
         return jsonify({"ok": False, "error": exc.to_dict(), "logs": logs}), 400

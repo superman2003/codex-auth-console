@@ -15,8 +15,12 @@ scope `openid profile email offline_access`、`codex_cli_simplified_flow=true`�
 | 3 | `POST /api/accounts/password/verify` | 提交密码 + sentinel(flow=`password_verify`) |
 | 4 | `POST /api/accounts/mfa/issue_challenge` | 申请 TOTP 挑战（无需 sentinel） |
 | 5 | `POST /api/accounts/mfa/verify` | 提交 TOTP 验证码 + sentinel(flow=`verify_mfa`) |
-| 6 | `POST /api/accounts/workspace/select` | 选择 workspace，返回 `localhost:1455/auth/callback?code=...` |
+| 5.5 | `POST /api/accounts/email-otp/send` | （可选）IP 风控触发邮箱二次验证时发码，page=`email_otp_verification` |
+| 5.6 | `POST /api/accounts/email-otp/validate` | （可选）提交邮箱验证码 `{code}` + sentinel(flow=`email_otp_validate`) |
+| 6 | `POST /api/accounts/workspace/select` | 选择 workspace，返回 `localhost:1455/auth/callback?code=...`；纯个人号无 workspace 时直接用已返回的 `continue_url` 里的 code |
 | 7 | `POST https://auth.openai.com/oauth/token` | 用 code + `code_verifier` 兑换 token |
+
+**邮箱验证码（email OTP）**：当 TOTP 通过后返回 `page=email_otp_send`（通常因代理 IP 被风控），客户端自动 `email-otp/send` 发码，经 Cloudmail 接码 API（`mail_provider.py`，可用 `CLOUDMAIL_URL` / `CLOUDMAIL_TOKEN` 环境变量覆盖）轮询收件箱提取 6 位验证码，`email-otp/validate` 提交后继续流程。
 
 ### Sentinel token（无需打码 API）
 
