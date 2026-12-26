@@ -555,6 +555,7 @@ class TeamScheduler:
                                 invite_at=now, kick_at=now + ttl if ttl > 0 else 0,
                                 note="已邀请")
             db.team_log(cfg_id, "invite", seat["email"], f"已邀请，{ttl}秒后到期")
+            _maybe_trigger_pipeline(cfg, seat["email"])
             active_n += 1
 
         # 3) 到点踢人
@@ -618,6 +619,7 @@ class TeamScheduler:
                 db.team_update_seat(seat["id"], status="invited", invite_id=inv.get("id", ""),
                                     invite_at=now, kick_at=now + ttl if ttl > 0 else 0, note="自动补位邀请")
                 db.team_log(cfg_id, "refill", seat["email"], f"自动补位，{ttl}秒后到期")
+                _maybe_trigger_pipeline(cfg, seat["email"])
                 active_n += 1
 
         db.team_update_config(cfg_id, last_run_at=now, last_error="")
@@ -718,6 +720,19 @@ def premium_seat_cost(api: TeamAPI) -> dict[str, Any]:
     }
 
 
+
+def _maybe_trigger_pipeline(cfg: dict[str, Any], email: str) -> None:
+    """邀请成功后若开启 auto_pipeline，后台自动执行 登录→接受→团队空间重登。"""
+    if not cfg.get("auto_pipeline", 1):
+        return
+    try:
+        import pipeline
+        if pipeline.trigger(cfg, email):
+            db.team_log(int(cfg["id"]), "pipeline", email, "已加入自动授权 pipeline 队列")
+    except Exception as exc:  # noqa: BLE001
+        db.team_log(int(cfg["id"]), "pipeline_failed", email, f"触发失败: {exc}"[:200])
+
+
 scheduler = TeamScheduler()
 
 
@@ -753,6 +768,8 @@ def team_invite_now(cfg: dict[str, Any], emails: list[str], ttl_seconds: Optiona
             fields.update({"email": e, "source": source})
             db.team_add_seat(cfg["id"], fields)
         db.team_log(cfg["id"], "invite", e, f"手动邀请 {res.get('errored_emails') and '（部分失败）' or '成功'}")
+        if e in invites or e in already:
+            _maybe_trigger_pipeline(cfg, e)
     return res
 
 

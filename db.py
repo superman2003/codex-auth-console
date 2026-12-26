@@ -120,13 +120,25 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE accounts ADD COLUMN last_proxy_ip TEXT NOT NULL DEFAULT ''")
     if "last_proxy_desc" not in cols:
         c.execute("ALTER TABLE accounts ADD COLUMN last_proxy_desc TEXT NOT NULL DEFAULT ''")
+    if "health_status" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN health_status TEXT NOT NULL DEFAULT ''")
+    if "health_checked_at" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN health_checked_at INTEGER NOT NULL DEFAULT 0")
+    if "health_detail" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN health_detail TEXT NOT NULL DEFAULT ''")
     tcols = {r[1] for r in c.execute("PRAGMA table_info(team_configs)").fetchall()}
     for col, ddl in (
         ("token_exp", "ALTER TABLE team_configs ADD COLUMN token_exp INTEGER NOT NULL DEFAULT 0"),
         ("cookie", "ALTER TABLE team_configs ADD COLUMN cookie TEXT NOT NULL DEFAULT ''"),
+        ("auto_pipeline", "ALTER TABLE team_configs ADD COLUMN auto_pipeline INTEGER NOT NULL DEFAULT 1"),
     ):
         if col not in tcols:
             c.execute(ddl)
+    scols = {r[1] for r in c.execute("PRAGMA table_info(team_seats)").fetchall()}
+    if "pipeline_status" not in scols:
+        c.execute("ALTER TABLE team_seats ADD COLUMN pipeline_status TEXT NOT NULL DEFAULT ''")
+    if "pipeline_msg" not in scols:
+        c.execute("ALTER TABLE team_seats ADD COLUMN pipeline_msg TEXT NOT NULL DEFAULT ''")
     jcols = {r[1] for r in c.execute("PRAGMA table_info(jobs)").fetchall()}
     if "proxy_desc" not in jcols:
         c.execute("ALTER TABLE jobs ADD COLUMN proxy_desc TEXT NOT NULL DEFAULT ''")
@@ -143,6 +155,7 @@ ACCOUNT_FIELDS = [
     "email", "password", "totp_secret", "proxy", "rotate_sid", "prefer_workspace", "status", "error",
     "email_name", "plan_type", "chatgpt_account_id", "chatgpt_user_id", "organization_id",
     "access_token", "refresh_token", "id_token", "expires_at", "last_proxy_ip", "last_proxy_desc",
+    "health_status", "health_checked_at", "health_detail",
 ]
 
 
@@ -250,7 +263,7 @@ def list_jobs(limit: int = 100) -> list[dict[str, Any]]:
 _TEAM_CONFIG_FIELDS = {
     "name", "owner_account_id", "token_override", "token_exp", "cookie", "workspace_id", "role",
     "seat_type", "seat_ttl_seconds", "auto_refill", "seat_limit", "ttl_from_accept", "enabled",
-    "last_run_at", "last_error",
+    "last_run_at", "last_error", "auto_pipeline",
 }
 
 
@@ -316,7 +329,7 @@ def team_delete_config(config_id: int) -> None:
 
 _TEAM_SEAT_FIELDS = {
     "email", "status", "user_id", "invite_id", "schedule_invite_at", "invite_at",
-    "kick_at", "kicked_at", "accepted_at", "note", "source",
+    "kick_at", "kicked_at", "accepted_at", "note", "source", "pipeline_status", "pipeline_msg",
 }
 
 

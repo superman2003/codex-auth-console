@@ -281,6 +281,142 @@ def api_export():
     return resp
 
 
+# ------------------------------ 测活 / 自动修复 ------------------------------
+def _health_proxy_lease(acc: dict[str, Any]):
+    spec = (acc.get("proxy") or "auto").strip() or "auto"
+    return ProxyLease(spec, rotate_sid=False)
+
+
+def _save_health(acc_id: int, res: dict[str, Any]) -> None:
+    detail = {
+        "plan_type": res.get("plan_type", ""),
+        "primary": res.get("primary") or {},
+        "secondary": res.get("secondary") or {},
+        "limit_reached": res.get("limit_reached", False),
+        "error": res.get("error", "")[:200],
+    }
+    db.update_account(acc_id,
+                      health_status="ok" if res.get("ok") else "dead",
+                      health_checked_at=int(time.time()),
+                      health_detail=json.dumps(detail, ensure_ascii=False))
+
+
+def health_check_one(acc: dict[str, Any], fix: bool = True) -> dict[str, Any]:
+    """测活单个账号。401 时（fix）：先 refresh_token 尝试续期，失败则提交完整重新授权任务。"""
+    import health as health_mod
+    out: dict[str, Any] = {"id": acc["id"], "email": acc["email"]}
+    if not acc.get("access_token"):
+        out.update({"ok": False, "state": "no_token", "error": "没有 access_token"})
+        return out
+    with _health_proxy_lease(acc) as proxy_url:
+        try:
+            res = health_mod.check_usage(acc["access_token"], acc.get("chatgpt_account_id") or "", proxy=proxy_url)
+        except health_mod.HealthError as exc:
+            out.update({"ok": False, "state": "network_error", "error": str(exc)[:200]})
+            return out
+        if res.get("ok"):
+            _save_health(acc["id"], res)
+            out.update({"ok": True, "state": "alive", "plan_type": res.get("plan_type", ""),
+                        "primary": res.get("primary"), "secondary": res.get("secondary"),
+                        "limit_reached": res.get("limit_reached", False)})
+            return out
+
+        status = int(res.get("status") or 0)
+        if status != 401 and status != 403:
+            _save_health(acc["id"], res)
+            out.update({"ok": False, "state": "error", "http": status, "error": (res.get("error") or "")[:200]})
+            return out
+
+        # 401/403 — token 死了。先尝试 refresh
+        out["state"] = "dead"
+        out["http"] = status
+        if not fix:
+            _save_health(acc["id"], res)
+            out.update({"ok": False, "error": "token 失效（401）"})
+            return out
+        if acc.get("refresh_token"):
+            try:
+                data = refresh_tokens(acc["refresh_token"], proxy=proxy_url)
+                new_tok = data.get("access_token", "")
+                if new_tok:
+                    exp = int(time.time()) + int(data.get("expires_in", 0) or 0)
+                    db.update_account(acc["id"], access_token=new_tok,
+                                      refresh_token=data.get("refresh_token") or acc["refresh_token"],
+                                      id_token=data.get("id_token") or acc.get("id_token", ""),
+                                      expires_at=exp)
+                    res2 = health_mod.check_usage(new_tok, acc.get("chatgpt_account_id") or "", proxy=proxy_url)
+                    if res2.get("ok"):
+                        _save_health(acc["id"], res2)
+                        out.update({"ok": True, "state": "refreshed", "plan_type": res2.get("plan_type", ""),
+                                    "primary": res2.get("primary"), "secondary": res2.get("secondary")})
+                        return out
+            except Exception as exc:  # noqa: BLE001
+                out["refresh_error"] = str(exc)[:160]
+
+        # refresh 不行 → 完整重新授权（后台任务）
+        if acc.get("password") and acc.get("totp_secret"):
+            try:
+                job_id = manager.submit(acc["id"])
+                out.update({"ok": False, "state": "reauth_started", "job_id": job_id,
+                            "error": "token 失效，已自动提交重新授权任务"})
+            except Exception as exc:  # noqa: BLE001
+                out.update({"ok": False, "error": f"token 失效，重新授权提交失败: {exc}"[:200]})
+        else:
+            _save_health(acc["id"], res)
+            out.update({"ok": False, "error": "token 失效（401），且账号缺少密码/2FA 无法自动重授权"})
+    return out
+
+
+@app.post("/api/accounts/<int:aid>/health")
+def api_health_one(aid: int):
+    acc = db.get_account(aid)
+    if not acc:
+        return err(404, "账号不存在")
+    fix = request.args.get("fix", "1") != "0"
+    return jsonify(health_check_one(acc, fix=fix))
+
+
+@app.post("/api/health")
+def api_health_batch():
+    data = request.get_json(silent=True) or {}
+    ids = data.get("ids") or []
+    fix = bool(data.get("fix", True))
+    accs = []
+    for a in db.list_accounts():
+        if ids and a["id"] not in ids:
+            continue
+        if not a.get("access_token"):
+            continue
+        accs.append(a)
+    from concurrent.futures import ThreadPoolExecutor
+    results = []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for r in ex.map(lambda a: health_check_one(a, fix=fix), accs):
+            results.append(r)
+    alive = sum(1 for r in results if r.get("ok"))
+    return jsonify({"total": len(results), "alive": alive, "dead": len(results) - alive, "results": results})
+
+
+@app.post("/api/team/<int:cid>/pipeline")
+def api_team_pipeline(cid: int):
+    """手动对指定邮箱执行 登录→接受→团队空间重登 pipeline。"""
+    import pipeline as pipe_mod
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    data = request.get_json(silent=True) or {}
+    emails = [e.strip().lower() for e in (data.get("emails") or []) if e.strip()]
+    if not emails:
+        return err(400, "没有邮箱")
+    started, skipped = [], []
+    for e in emails:
+        if pipe_mod.trigger(cfg, e):
+            started.append(e)
+        else:
+            skipped.append(e)
+    return jsonify({"ok": True, "started": started, "already_running": skipped})
+
+
 # ------------------------------ team console ------------------------------
 def _team_cfg_public(c: dict[str, Any]) -> dict[str, Any]:
     d = dict(c)

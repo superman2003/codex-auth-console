@@ -87,6 +87,16 @@ python app.py --port 8787
 
 **高级席位价格查询**：Team 控制台工具栏「高级席位价格」按钮调用 `/api/team/{cid}/premium-seat-cost`，实时返回新增 1 个 prolite 席位的费用预览 —— 立即应付金额（按当前计费周期剩余时间 prorate）、高级席位单价/计费周期、币种、续费时间。协议上 `updated_seat_quantities` 必须同时携带 `default`（保持现值）与 `prolite`（+1）两类目标总数，否则 422；该接口纯预览，不产生订阅变更。
 
+**测活（sub2api 对齐）**：`POST /api/accounts/{id}/health` 或批量 `POST /api/health`，用 `GET /backend-api/wham/usage` 探测 token（200=活，附 5h/7d 额度、plan；401=死）。401 时自动修复：先 `refresh_token` 续期，失败且账号有密码+2FA 则自动提交完整重新授权任务。账号列表显示 活/死 徽章与 5h/7d 用量百分比。
+
+**邀请后自动 pipeline（自动接受+授权）**：团队配置勾选「自动接受+授权」（默认开）后，每次邀请成功（手动/调度/补位）自动后台执行：
+1. 子号 OAuth 登录（个人空间）→ 拿 token（此时 workspace 列表通常已能看到被邀团队空间）
+2. `POST /backend-api/accounts/{ws}/invites/accept`（子号 token，空 body）→ 接受邀请入团，无需读邮件
+3. 子号再次 OAuth 登录并强制 `workspace/select` 团队空间 → 团队 scope AT/RT
+4. token 写入账号行，导出页即 sub2api `ImportCodexSession` JSON
+
+协议参考：`akihitohyh/chatgpt-register-sub2api`（joiner.py 的 invites/accept）与 `Wei-Shaw/sub2api`（wham/usage 测活头）。席位行的 `pipeline` 徽章显示每步状态，失败原因进 Team 日志。前置：被邀请账号必须已导入控制台（密码+2FA），否则 pipeline 跳过并日志说明。
+
 「Team 控制台 → 导入母号」支持两种方式，导入后页面直接显示该母号的成员/邀请/席位，便于管理：
 
 1. **Cookie**：浏览器登录 chatgpt.com 后，F12 → Application → Cookies → 复制

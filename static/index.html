@@ -235,6 +235,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <span class="spacer"></span>
         <button class="btn ghost sm" id="btn-refresh-accounts" type="button">刷新</button>
         <button class="btn sm" id="btn-auth-selected" type="button">授权选中账号</button>
+        <button class="btn ghost sm" id="btn-health-check" type="button">批量测活</button>
         <button class="btn ghost sm" id="btn-auth-all" type="button">授权全部未成功</button>
       </div>
       <table>
@@ -294,6 +295,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <label class="chk-label"><input type="checkbox" id="t-refill" checked> 自动补位</label>
         <label class="chk-label"><input type="checkbox" id="t-fromaccept" checked> TTL 从接受开始</label>
         <label class="chk-label"><input type="checkbox" id="t-enabled" checked> 启用调度</label>
+        <label class="chk-label" title="邀请成功后自动登录子号接受邀请并重登团队空间出 token"><input type="checkbox" id="t-autopipe" checked> 自动接受+授权</label>
         <button class="btn" id="team-save" type="button">保存</button>
       </div>
       <details style="margin-top:10px"><summary>高级：手动 access_token（调试用）</summary>
@@ -424,6 +426,51 @@ function jsq(s) { return esc(JSON.stringify(String(s ?? ""))); }
 function fmtTime(ts) { if (!ts) return "-"; const d = new Date(ts * 1000); return d.toLocaleString("zh-CN", { hour12: false }); }
 function badge(status) { return `<span class="badge b-${esc(status)}">${esc(status)}</span>`; }
 
+function healthBadge(a) {
+  if (!a.health_status) return "";
+  let quota = "";
+  try {
+    const d = JSON.parse(a.health_detail || "{}");
+    const p = d.primary || {}, s2 = d.secondary || {};
+    const fmt = w => w.used_percent !== undefined && w.used_percent !== null ? Math.round(w.used_percent) + "%" : null;
+    const parts = [];
+    if (fmt(p) !== null) parts.push(`5h ${fmt(p)}`);
+    if (fmt(s2) !== null) parts.push(`7d ${fmt(s2)}`);
+    if (parts.length) quota = ` <span class="muted mono" style="font-size:11px">${parts.join(" · ")}</span>`;
+  } catch (e) {}
+  const cls = a.health_status === "ok" ? "success" : "failed";
+  const txt = a.health_status === "ok" ? "活" : "死";
+  return ` <span class="badge b-${cls}" title="测活 ${fmtTime(a.health_checked_at)}">${txt}</span>${quota}`;
+}
+
+async function healthOne(id) {
+  toast("测活中…");
+  try {
+    const r = await api(`/api/accounts/${id}/health`, { method: "POST" });
+    if (r.ok) {
+      const extra = r.state === "refreshed" ? "（已自动刷新 token）" : "";
+      toast(`✅ ${r.email} 存活${extra}`, 3000);
+    } else if (r.state === "reauth_started") {
+      toast(`⚠️ token 失效，已自动提交重新授权（任务 #${r.job_id}）`, 4500);
+    } else {
+      toast(`❌ ${r.email} ${r.error || "测活失败"}`, 4500);
+    }
+  } catch (e) { toast("测活失败: " + e.message, 4000); }
+  loadAccounts(true);
+}
+
+$("#btn-health-check").onclick = async () => {
+  const btn = $("#btn-health-check");
+  btn.disabled = true; btn.textContent = "测活中…";
+  try {
+    const ids = $$(".acc-chk:checked").map(c => +c.dataset.id);
+    const r = await api("/api/health", { method: "POST", body: JSON.stringify({ ids, fix: true }) });
+    toast(`测活完成：${r.alive} 活 / ${r.dead} 死（共 ${r.total}）`, 4500);
+    loadAccounts(true);
+  } catch (e) { toast("批量测活失败: " + e.message, 4000); }
+  finally { btn.disabled = false; btn.textContent = "批量测活"; }
+};
+
 // ---------------- tabs ----------------
 $$(".tabs button").forEach(b => b.onclick = () => {
   $$(".tabs button").forEach(x => x.classList.toggle("active", x === b));
@@ -439,7 +486,7 @@ async function loadAccounts(force = false) {
     const fresh = await api("/api/accounts");
     accountsCache = fresh;
     // 弹窗打开时不动表格，避免打断操作；数据未变化时不重绘，避免刷新打断点击
-    const sig = JSON.stringify(fresh.map(a => [a.id, a.status, a.error, a.plan_type, a.chatgpt_account_id, a.expires_at, a.has_totp, a.prefer_workspace, a.proxy, a.rotate_sid, a.last_proxy_ip, a.last_proxy_desc]));
+    const sig = JSON.stringify(fresh.map(a => [a.id, a.status, a.error, a.plan_type, a.chatgpt_account_id, a.expires_at, a.has_totp, a.prefer_workspace, a.proxy, a.rotate_sid, a.last_proxy_ip, a.last_proxy_desc, a.health_status, a.health_checked_at]));
     if (!force && (sig === lastAccountsSig || $("#modal-mask").style.display === "flex")) return;
     lastAccountsSig = sig;
     const body = $("#accounts-body");
@@ -448,11 +495,12 @@ async function loadAccounts(force = false) {
       <tr>
         <td><input type="checkbox" class="acc-chk" data-id="${a.id}" style="width:auto"></td>
         <td><b>${esc(a.email)}</b><div class="muted mono" style="font-size:11px">#${a.id}${a.has_totp ? "" : ' · <span style="color:var(--yellow)">无2FA</span>'} · 代理: ${esc(a.proxy || "auto")}${a.rotate_sid ? " (轮换sid)" : ""}${a.last_proxy_ip ? " · 出口 " + esc(a.last_proxy_ip) : ""}</div></td>
-        <td>${badge(a.status)}${a.error ? `<div class="muted" style="font-size:11px;max-width:260px">${esc(a.error)}</div>` : ""}</td>
+        <td>${badge(a.status)}${healthBadge(a)}${a.error ? `<div class="muted" style="font-size:11px;max-width:260px">${esc(a.error)}</div>` : ""}</td>
         <td>${esc(a.plan_type || "-")}<div class="muted mono" style="font-size:11px">${esc(a.chatgpt_account_id || "")}</div></td>
         <td class="mono" style="font-size:11px">${a.expires_at ? fmtTime(a.expires_at) + (a.token_expired ? "<br><span style='color:var(--red)'>已过期</span>" : "") : "-"}</td>
         <td><div class="actions">
           <button class="btn sm" onclick="authorizeOne(${a.id})">授权</button>
+          <button class="btn ghost sm" onclick="healthOne(${a.id})">测活</button>
           <button class="btn ghost sm" onclick="showTokens(${a.id})">Token</button>
           <button class="btn ghost sm" onclick="editAccount(${a.id})">编辑</button>
           <button class="btn danger sm" onclick="deleteAccount(${a.id})">删除</button>
@@ -699,6 +747,7 @@ function fillTeamForm(cfg) {
   $("#t-refill").checked = cfg ? !!cfg.auto_refill : true;
   $("#t-fromaccept").checked = cfg ? !!cfg.ttl_from_accept : true;
   $("#t-enabled").checked = cfg ? !!cfg.enabled : true;
+  $("#t-autopipe").checked = cfg ? !!cfg.auto_pipeline : true;
   $("#t-token").value = "";
 }
 
@@ -735,6 +784,7 @@ $("#team-save").onclick = async () => {
     workspace_id: $("#t-ws").value.trim(), role: $("#t-role").value, seat_type: $("#t-seat").value,
     seat_ttl_seconds: Math.max(0, Math.round(ttlH * 3600)), seat_limit: +$("#t-limit").value || 0,
     auto_refill: $("#t-refill").checked, ttl_from_accept: $("#t-fromaccept").checked, enabled: $("#t-enabled").checked,
+    auto_pipeline: $("#t-autopipe").checked,
   };
   const tok = $("#t-token").value.trim();
   if (tok) body.token_override = tok;
@@ -907,10 +957,11 @@ async function loadTeamSeats() {
     return `<tr>
       <td>#${x.id}</td><td><b>${esc(x.email)}</b><div class="muted mono" style="font-size:11px">${esc(x.source)}</div></td>
       <td>${st}</td><td class="mono" style="font-size:11px">${invT}</td><td class="mono" style="font-size:11px">${kick}</td>
-      <td style="max-width:240px;font-size:11px" class="muted">${esc(x.note || "")}</td>
+      <td style="max-width:240px;font-size:11px" class="muted">${esc(x.note || "")}${x.pipeline_status ? `<br><span class="badge b-${x.pipeline_status === "success" ? "success" : x.pipeline_status === "running" ? "running" : "failed"}" style="font-size:10px">pipeline ${esc(x.pipeline_status)}</span> <span style="font-size:10px">${esc(x.pipeline_msg || "")}</span>` : ""}</td>
       <td><div class="actions">
         ${["invited","active"].includes(x.status) ? `<button class="btn sm" onclick="teamScheduleKick(${jsq(x.email)})">改踢出时间</button>
         <button class="btn danger sm" onclick="teamRemoveNow(${jsq(x.email)})">立即踢出</button>` : ""}
+        ${["invited","active"].includes(x.status) && x.pipeline_status !== "success" ? `<button class="btn ghost sm" onclick="teamPipeline(${jsq(x.email)})">授权入团</button>` : ""}
         ${x.status === "queued" ? `<button class="btn ghost sm" onclick="teamQueueAgain(${jsq(x.email)})">立即补位</button>` : ""}
         <button class="btn ghost sm" onclick="teamDeleteSeat(${x.id})">删除</button>
       </div></td></tr>`;
@@ -1000,6 +1051,15 @@ async function loadTeamLogs() {
     el.textContent = logs.length ? logs.map(l => `[${fmtTime(l.ts)}] ${l.action} ${l.email ? "| " + l.email : ""} | ${l.message}`).join("\n") : "暂无日志";
   } catch (e) { /* ignore */ }
 }
+window.teamPipeline = async (email) => {
+  if (!currentTeamId) return;
+  toast(`pipeline 已启动：${email}（登录→接受→团队重登，约 1-2 分钟）`, 4000);
+  try {
+    await api(`/api/team/${currentTeamId}/pipeline`, { method: "POST", body: JSON.stringify({ emails: [email] }) });
+    setTimeout(() => { loadTeamSeats(); loadTeamLogs(); }, 15000);
+  } catch (e) { toast("pipeline 启动失败: " + e.message, 4000); }
+};
+
 $("#team-log-refresh").onclick = loadTeamLogs;
 $("#team-log-clear").onclick = async () => {
   if (!currentTeamId || !confirm("清空日志？")) return;
