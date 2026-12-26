@@ -896,6 +896,15 @@ function renderIQ(d) {
   const chips = (d.items || []).map(it =>
     `<span class="badge b-${it.ok ? "success" : "failed"}" title="${esc(it.name)} · ${it.latency_ms}ms${it.error ? " · " + esc(it.error) : ""}"
        style="font-size:10px;cursor:default">${it.ok ? "✓" : "✗"} ${esc(it.name)}</span>`).join(" ");
+  // 鹈鹕骑自行车 SVG：img data-uri 渲染（img 内的 SVG 不执行脚本，天然防注入）
+  const pel = d.pelican || {};
+  const pelBlock = pel.svg ? `
+      <div style="margin-left:auto;text-align:center">
+        <div style="width:180px;height:150px;border:1px solid var(--color-line);border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden">
+          <img style="max-width:100%;max-height:100%" alt="pelican" src="data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(pel.svg)))}">
+        </div>
+        <div class="muted" style="font-size:10.5px;margin-top:4px">鹈鹕骑自行车 · ${(pel.stats||{}).elements||0} 元素 / ${(pel.stats||{}).circles||0} 轮 · 肉眼验收</div>
+      </div>` : "";
   panel.innerHTML = `
     <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap">
       <div>${iqGaugeSVG(d.score, d.grade)}</div>
@@ -912,9 +921,10 @@ function renderIQ(d) {
         <div style="margin-top:8px;display:flex;gap:4px;flex-wrap:wrap">${chips}</div>
         <div style="margin-top:8px">
           <button class="btn ghost sm" id="iq-download" type="button">下载图片</button>
-          <span class="muted" style="font-size:11px;margin-left:8px">固定题库 7 题（指令遵循/陷阱题/算术/解码/捞针/去重/逻辑），确定性判分，分数跨时间可比。≥85 正常，60-84 可疑，&lt;60 疑似降智。</span>
+          <span class="muted" style="font-size:11px;margin-left:8px">固定题库 7 题（指令遵循/陷阱题/算术/解码/捞针/去重/逻辑），确定性判分，分数跨时间可比。≥85 正常，60-84 可疑，&lt;60 疑似降智。鹈鹕画图不计分，肉眼验收。</span>
         </div>
       </div>
+      ${pelBlock}
     </div>`;
   panel.classList.remove("hidden");
   $("#iq-download").onclick = () => downloadIQCard(d);

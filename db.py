@@ -199,7 +199,7 @@ def iq_save(config_id: int, res: dict[str, Any]) -> int:
             "INSERT INTO iq_tests(config_id,account_email,model,score,grade,detail,duration_ms,created_at)"
             " VALUES(?,?,?,?,?,?,?,?)",
             (config_id, res.get("account", ""), res.get("model", ""), int(res.get("score") or 0),
-             res.get("grade", ""), json.dumps(res.get("items") or [], ensure_ascii=False),
+             res.get("grade", ""), json.dumps({"items": res.get("items") or [], "pelican": res.get("pelican") or {}}, ensure_ascii=False),
              int(res.get("duration_ms") or 0), now()),
         )
         c.commit()
@@ -213,9 +213,13 @@ def iq_latest(config_id: int) -> Optional[dict[str, Any]]:
         return None
     out = dict(row)
     try:
-        out["items"] = json.loads(out.pop("detail") or "[]")
+        detail = json.loads(out.pop("detail") or "[]")
     except ValueError:
-        out["items"] = []
+        detail = []
+    if isinstance(detail, list):  # 旧格式：detail 直接是题目数组，无鹈鹕
+        out["items"], out["pelican"] = detail, {}
+    else:
+        out["items"], out["pelican"] = detail.get("items") or [], detail.get("pelican") or {}
     return out
 
 

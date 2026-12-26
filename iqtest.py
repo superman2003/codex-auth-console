@@ -197,6 +197,43 @@ def pick_model(sess: requests.Session, token: str, workspace_id: str) -> str:
     return ""
 
 
+PELICAN_PROMPT = (
+    "Draw a pelican riding a bicycle as an SVG image. "
+    "Reply with ONLY the SVG markup (starting with <svg and ending with </svg>), no explanations, no code fences."
+)
+
+
+def extract_svg(text: str) -> str:
+    """从模型回复里提取 SVG（容忍 code fence 和前后废话）。"""
+    t = (text or "").strip()
+    m = re.search(r"<svg[\s\S]*?</svg>", t, re.I)
+    return m.group(0) if m else ""
+
+
+def svg_stats(svg: str) -> dict[str, Any]:
+    """机械统计（参考值，不是判分）：是否合法 XML、元素数、圆形数（轮子）、是否有路径细节。"""
+    if not svg:
+        return {"valid": False, "elements": 0, "circles": 0, "paths": 0}
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(svg)
+        elements = len(list(root.iter()))
+        circles = len(re.findall(r"<circle[\s>]", svg, re.I))
+        paths = len(re.findall(r"<path[\s>]", svg, re.I))
+        return {"valid": True, "elements": elements, "circles": circles, "paths": paths}
+    except ET.ParseError:
+        return {"valid": False, "elements": 0, "circles": 0, "paths": 0}
+
+
+def draw_pelican(sess: requests.Session, token: str, workspace_id: str, model: str) -> dict[str, Any]:
+    """让模型现场画「鹈鹕骑自行车」SVG。不计分 —— 肉眼验收才是最准的判分。"""
+    r = _ask(token, workspace_id, model, PELICAN_PROMPT, sess, timeout=180.0)
+    svg = extract_svg(r.get("text") or "")
+    out = {"svg": svg[:60000], "latency_ms": r["latency_ms"], "error": r.get("error") or ""}
+    out.update({"stats": svg_stats(svg)})
+    return out
+
+
 # --------------------------------------------------------------------------
 # 车主流程
 # --------------------------------------------------------------------------
@@ -230,10 +267,15 @@ def run_iq_test(cfg: dict[str, Any], account: dict[str, Any], proxy_url: str,
     total_w = sum(q["weight"] for q in QUESTIONS)
     score = round(100 * sum(i["weight"] for i in items if i["ok"]) / total_w)
     grade = "pass" if score >= 85 else ("suspect" if score >= 60 else "downgraded")
+
+    # 鹈鹕骑自行车 SVG：不参与评分（像不像只有肉眼能判），作为直观附图 + 机械统计
+    pelican = draw_pelican(sess, account["access_token"], ws, model)
+    log(f"鹈鹕 SVG：{'生成成功' if pelican.get('svg') else '失败'} ({pelican.get('latency_ms', 0)//1000}s)")
+
     return {
         "score": score, "grade": grade,
         "account": account["email"], "account_id": account["id"],
-        "model": model, "items": items,
+        "model": model, "items": items, "pelican": pelican,
         "duration_ms": int((time.time() - t0) * 1000),
         "tested_at": int(time.time()),
     }
