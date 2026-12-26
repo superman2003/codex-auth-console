@@ -26,7 +26,7 @@ class HealthError(Exception):
 
 def _session(proxy: Optional[str]) -> requests.Session:
     sess = requests.Session()
-    sess.trust_env = False if proxy else True
+    sess.trust_env = False
     if proxy:
         sess.proxies = {"http": proxy, "https": proxy}
     return sess

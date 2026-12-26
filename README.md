@@ -87,6 +87,12 @@ python app.py --port 8787
 
 **高级席位价格查询**：Team 控制台工具栏「高级席位价格」按钮调用 `/api/team/{cid}/premium-seat-cost`，实时返回新增 1 个 prolite 席位的费用预览 —— 立即应付金额（按当前计费周期剩余时间 prorate）、高级席位单价/计费周期、币种、续费时间。协议上 `updated_seat_quantities` 必须同时携带 `default`（保持现值）与 `prolite`（+1）两类目标总数，否则 422；该接口纯预览，不产生订阅变更。
 
+**强制代理（fail-closed）**：全局默认代理存服务端 `settings.default_proxy`（控制台「代理设置 → 设为默认」持久化）。所有对外请求（账号授权、测活、pipeline、母号邀请/踢人、智商测试）都经 `resolve_account_spec` 解析：账号显式 spec → 全局默认（按账号邮箱派生固定 sid，每号稳定独立 IP）→ 都没有则**拒绝执行绝不直连**。`ProxyLease(strict=True)` 下 auto 探测失败或显式 direct 都会抛错。
+
+**本车智商测试**：Team 控制台「测本车智商」→ 随机抽一个本车成员号（需已导入+有 token），经代理调 `POST /backend-api/codex/responses`（Codex CLI 身份头，模型取 /codex/models 优先级最高者，reasoning effort=low）跑 7 道确定性题（指令遵循/球棒陷阱/乘法/Base64/大海捞针/集合去重/逻辑排序），正则判分无裁判模型，满分 100。≥85 正常 / 60-84 可疑 / <60 疑似降智。结果入 `iq_tests` 表，面板显示分数环+明细+抽测账号+时间戳，可下载 PNG 报告卡。
+
+**席位策略**：只发高级席位 `prolite`（后端硬编码，UI 锁定）；每车默认 8 个轮换席位（seat_limit=8）；高级席位容量不足时邀请报错附开通提示。
+
 **测活（sub2api 对齐）**：`POST /api/accounts/{id}/health` 或批量 `POST /api/health`，用 `GET /backend-api/wham/usage` 探测 token（200=活，附 5h/7d 额度、plan；401=死）。401 时自动修复：先 `refresh_token` 续期，失败且账号有密码+2FA 则自动提交完整重新授权任务。账号列表显示 活/死 徽章与 5h/7d 用量百分比。
 
 **邀请后自动 pipeline（自动接受+授权）**：团队配置勾选「自动接受+授权」（默认开）后，每次邀请成功（手动/调度/补位）自动后台执行：

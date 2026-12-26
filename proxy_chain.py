@@ -464,9 +464,10 @@ class ProxyLease:
     """
 
     def __init__(self, spec: str, rotate_sid: bool = False, local_proxy: Optional[ProxySpec] = None,
-                 connect_timeout: float = 15.0):
+                 connect_timeout: float = 15.0, strict: bool = False):
         self.raw = (spec or "").strip()
         self.rotate_sid = rotate_sid
+        self.strict = strict
         self.connect_timeout = connect_timeout
         self._explicit_local = local_proxy
         self.relay: Optional[ChainedRelayServer] = None
@@ -479,6 +480,8 @@ class ProxyLease:
         local = self._explicit_local
 
         if s in ("direct", "none"):
+            if self.strict:
+                raise RuntimeError("代理被显式设为 direct，但当前为强制代理模式 —— 已拒绝直连以保护真实 IP")
             self.description = "direct"
             self.url = None
             return None
@@ -487,6 +490,8 @@ class ProxyLease:
             if local is None:
                 local = get_local_proxy()
             if local is None:
+                if self.strict:
+                    raise RuntimeError("无可用代理（未配置账号代理/全局代理，且未探测到本地代理）—— 已拒绝直连以保护真实 IP")
                 self.description = "direct (no local proxy detected)"
                 self.url = None
                 return None
@@ -554,3 +559,45 @@ def test_proxy(spec: str, rotate_sid: bool = False, timeout: float = 20.0) -> di
         out["error"] = str(exc)[:300]
     out["elapsed_ms"] = int((time.time() - t0) * 1000)
     return out
+
+
+# --------------------------------------------------------------------------
+# 账号代理解析（fail-closed）
+# --------------------------------------------------------------------------
+import hashlib
+
+
+def derive_account_sid(seed: str) -> str:
+    """从账号标识派生确定性 sid（每账号稳定且互不相同的出口 IP）。"""
+    return hashlib.sha256(seed.encode()).hexdigest()[:10]
+
+
+def with_derived_sid(spec_str: str, seed: str) -> str:
+    """把 spec 里 username 的 sid-xxxx 替换为按 seed 派生的固定值。无 sid 模式则原样返回。"""
+    try:
+        spec = parse_proxy(spec_str)
+    except ValueError:
+        return spec_str
+    if spec is None or not spec.username or not _SID_RE.search(spec.username):
+        return spec_str
+    new_user = _SID_RE.sub(lambda m: m.group(1) + derive_account_sid(seed), spec.username, count=1)
+    spec = ProxySpec(spec.scheme, spec.host, spec.port, new_user, spec.password)
+    return spec.url()
+
+
+def resolve_account_spec(account_proxy: str, account_key: str, global_default: str = "") -> tuple[str, bool]:
+    """解析账号应使用的代理 spec。返回 (spec, rotate_sid 是否强制关闭)。
+
+    规则（fail-closed，绝不回退直连）：
+      1. 账号配了显式 spec（非 auto/local/空）→ 原样使用（rotate_sid 由账号自身开关决定）
+      2. 否则用全局默认代理，并按账号派生固定 sid（稳定独立 IP）
+      3. 两者都没有 → 抛 RuntimeError，调用方必须中止操作
+    """
+    raw = (account_proxy or "").strip()
+    if raw and raw.lower() not in ("auto", "local", "direct", "none"):
+        return raw, False
+    g = (global_default or "").strip()
+    if not g:
+        raise RuntimeError(f"账号 {account_key} 未配置代理且全局默认代理为空 —— 已拒绝操作以保护真实 IP")
+    derived = with_derived_sid(g, account_key)
+    return derived, False

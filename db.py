@@ -61,7 +61,7 @@ def _init(c: sqlite3.Connection) -> None:
             seat_type TEXT NOT NULL DEFAULT 'prolite',
             seat_ttl_seconds INTEGER NOT NULL DEFAULT 86400,
             auto_refill INTEGER NOT NULL DEFAULT 1,
-            seat_limit INTEGER NOT NULL DEFAULT 0,
+            seat_limit INTEGER NOT NULL DEFAULT 8,
             ttl_from_accept INTEGER NOT NULL DEFAULT 1,
             enabled INTEGER NOT NULL DEFAULT 1,
             last_run_at INTEGER NOT NULL DEFAULT 0,
@@ -93,6 +93,21 @@ def _init(c: sqlite3.Connection) -> None:
             action TEXT NOT NULL DEFAULT '',
             email TEXT NOT NULL DEFAULT '',
             message TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS iq_tests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            config_id INTEGER NOT NULL,
+            account_email TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            score INTEGER NOT NULL DEFAULT 0,
+            grade TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '',
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS jobs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -131,6 +146,7 @@ def _migrate(c: sqlite3.Connection) -> None:
         ("token_exp", "ALTER TABLE team_configs ADD COLUMN token_exp INTEGER NOT NULL DEFAULT 0"),
         ("cookie", "ALTER TABLE team_configs ADD COLUMN cookie TEXT NOT NULL DEFAULT ''"),
         ("auto_pipeline", "ALTER TABLE team_configs ADD COLUMN auto_pipeline INTEGER NOT NULL DEFAULT 1"),
+        ("proxy", "ALTER TABLE team_configs ADD COLUMN proxy TEXT NOT NULL DEFAULT ''"),
     ):
         if col not in tcols:
             c.execute(ddl)
@@ -148,6 +164,63 @@ def _migrate(c: sqlite3.Connection) -> None:
 
 def now() -> int:
     return int(time.time())
+
+
+# ---------------------------- settings ------------------------------------
+def get_setting(key: str, default: str = "") -> str:
+    with _lock:
+        row = conn().execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return (row["value"] if row else default) or default
+
+
+def set_setting(key: str, value: str) -> None:
+    with _lock:
+        conn().execute(
+            "INSERT INTO settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value or ""),
+        )
+        conn().commit()
+
+
+def default_proxy() -> str:
+    """全局默认动态代理 spec（空 = 未配置）。"""
+    return get_setting("default_proxy", "").strip()
+
+
+# ---------------------------- iq_tests ------------------------------------
+def iq_save(config_id: int, res: dict[str, Any]) -> int:
+    with _lock:
+        c = conn()
+        cur = c.execute(
+            "INSERT INTO iq_tests(config_id,account_email,model,score,grade,detail,duration_ms,created_at)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (config_id, res.get("account", ""), res.get("model", ""), int(res.get("score") or 0),
+             res.get("grade", ""), json.dumps(res.get("items") or [], ensure_ascii=False),
+             int(res.get("duration_ms") or 0), now()),
+        )
+        c.commit()
+        return int(cur.lastrowid)
+
+
+def iq_latest(config_id: int) -> Optional[dict[str, Any]]:
+    row = conn().execute(
+        "SELECT * FROM iq_tests WHERE config_id=? ORDER BY id DESC LIMIT 1", (config_id,)).fetchone()
+    if not row:
+        return None
+    out = dict(row)
+    try:
+        out["items"] = json.loads(out.pop("detail") or "[]")
+    except ValueError:
+        out["items"] = []
+    return out
+
+
+def iq_history(config_id: int, limit: int = 30) -> list[dict[str, Any]]:
+    rows = conn().execute(
+        "SELECT id,account_email,model,score,grade,duration_ms,created_at FROM iq_tests"
+        " WHERE config_id=? ORDER BY id DESC LIMIT ?", (config_id, limit)).fetchall()
+    return [dict(r) for r in rows]
 
 
 # ---------------------------- accounts ------------------------------------
@@ -285,7 +358,7 @@ def team_add_config(data: dict[str, Any]) -> int:
                 (data.get("seat_type") or "prolite").strip(),
                 int(data.get("seat_ttl_seconds") or 86400),
                 1 if data.get("auto_refill", True) else 0,
-                int(data.get("seat_limit") or 0),
+                int(data.get("seat_limit") or 8),
                 1 if data.get("ttl_from_accept", True) else 0,
                 1 if data.get("enabled", True) else 0,
                 now(), now(),

@@ -26,7 +26,7 @@ from typing import Any, Optional
 import requests
 
 import db
-from proxy_chain import ProxyLease
+from proxy_chain import ProxyLease, resolve_account_spec
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0")
@@ -48,7 +48,7 @@ class TeamAPI:
         self.workspace_id = workspace_id
         self.timeout = timeout
         self.session = requests.Session()
-        self.session.trust_env = False if proxy else True
+        self.session.trust_env = False
         if proxy:
             self.session.proxies = {"http": proxy, "https": proxy}
         self.session.headers.update({
@@ -235,6 +235,7 @@ def normalize_cookie(text: str) -> str:
 
 def fetch_chatgpt_session(cookie_header: str, proxy: Optional[str] = None) -> dict[str, Any]:
     sess = requests.Session()
+    sess.trust_env = False
     if proxy:
         sess.proxies = {"http": proxy, "https": proxy}
     headers = {
@@ -326,7 +327,8 @@ def import_master_session(cookie: str = "", access_token: str = "", workspace_id
 def _refresh_account_token(acc: dict[str, Any]) -> dict[str, Any]:
     from codex_client import refresh_tokens
 
-    with ProxyLease(acc.get("proxy") or "auto", rotate_sid=False) as proxy_url:
+    spec, _ = resolve_account_spec(acc.get("proxy") or "", acc.get("email") or "owner", db.default_proxy())
+    with ProxyLease(spec, rotate_sid=False, strict=True) as proxy_url:
         data = refresh_tokens(acc["refresh_token"], proxy=proxy_url)
     access = data.get("access_token", "")
     refresh = data.get("refresh_token") or acc.get("refresh_token", "")
@@ -339,66 +341,76 @@ def _refresh_account_token(acc: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_api(config: dict[str, Any]) -> TeamAPI:
-    """根据配置构造 TeamAPI：token_override / 母号 cookie / 授权账号（过期自动刷新）。"""
+    """根据配置构造 TeamAPI：token_override / 母号 cookie / 授权账号（过期自动刷新）。
+
+    代理策略（fail-closed）：配置 proxy 字段 → 全局默认代理（按配置派生固定 sid）→ 都没有则报错拒绝。
+    lease 包住整个构造过程（包括 cookie 换 token），调用方用完必须 close_api()。
+    """
     workspace = (config.get("workspace_id") or "").strip()
     token = (config.get("token_override") or "").strip()
     token_exp = int(config.get("token_exp") or 0)
     cookie = (config.get("cookie") or "").strip()
-    proxy_spec = "auto"
 
-    # token 快过期/已过期时先用 cookie 换新 token
-    if token and token_exp and token_exp < time.time() + 120 and cookie:
-        try:
-            data = fetch_chatgpt_session(cookie, proxy=None)
-            new_tok = data.get("accessToken") or ""
-            if new_tok:
-                info = token_info(new_tok)
-                token = new_tok
-                token_exp = int(info.get("exp") or 0)
-                workspace = workspace or info.get("chatgpt_account_id") or ""
-                db.team_update_config(int(config["id"]), token_override=token, token_exp=token_exp)
-                config = dict(config, token_override=token, token_exp=token_exp)
-        except TeamError:
-            pass
+    spec, _ = resolve_account_spec(
+        (config.get("proxy") or "").strip(),
+        f"teamcfg-{config.get('id')}",
+        db.default_proxy(),
+    )
+    lease = ProxyLease(spec, rotate_sid=False, strict=True)
+    proxy_url = lease.__enter__()
+    try:
+        # token 快过期/已过期时先用 cookie 换新 token
+        if token and token_exp and token_exp < time.time() + 120 and cookie:
+            try:
+                data = fetch_chatgpt_session(cookie, proxy=proxy_url)
+                new_tok = data.get("accessToken") or ""
+                if new_tok:
+                    info = token_info(new_tok)
+                    token = new_tok
+                    token_exp = int(info.get("exp") or 0)
+                    workspace = workspace or info.get("chatgpt_account_id") or ""
+                    db.team_update_config(int(config["id"]), token_override=token, token_exp=token_exp)
+                    config = dict(config, token_override=token, token_exp=token_exp)
+            except TeamError:
+                pass
 
-    if token:
-        if not workspace:
-            raise TeamError("使用手动 access_token 时必须填写 workspace_id")
-        return TeamAPI(token, workspace)
+        if token:
+            if not workspace:
+                raise TeamError("使用手动 access_token 时必须填写 workspace_id")
+            api = TeamAPI(token, workspace, proxy=proxy_url)
+            api._lease = lease  # type: ignore[attr-defined]
+            return api
 
-    if cookie:
-        data = fetch_chatgpt_session(cookie, proxy=None)
-        token = data.get("accessToken") or ""
-        acc = data.get("account") or {}
-        info = token_info(token)
-        workspace = workspace or acc.get("id") or info.get("chatgpt_account_id") or ""
+        if cookie:
+            data = fetch_chatgpt_session(cookie, proxy=proxy_url)
+            token = data.get("accessToken") or ""
+            acc0 = data.get("account") or {}
+            info = token_info(token)
+            workspace = workspace or acc0.get("id") or info.get("chatgpt_account_id") or ""
+            if not workspace:
+                raise TeamError("无法确定 workspace_id，请手动填写")
+            db.team_update_config(int(config["id"]), token_override=token,
+                                  token_exp=int(info.get("exp") or 0))
+            api = TeamAPI(token, workspace, proxy=proxy_url)
+            api._lease = lease  # type: ignore[attr-defined]
+            return api
+
+        acc = db.get_account(int(config.get("owner_account_id") or 0))
+        if not acc:
+            raise TeamError("没有设置团队管理账号（owner account）")
+        if not acc.get("access_token"):
+            raise TeamError("该账号还没有授权，请先在「账号授权」里完成授权")
+        workspace = workspace or acc.get("chatgpt_account_id") or ""
         if not workspace:
             raise TeamError("无法确定 workspace_id，请手动填写")
-        db.team_update_config(int(config["id"]), token_override=token,
-                              token_exp=int(info.get("exp") or 0))
-        return TeamAPI(token, workspace)
-
-    acc = db.get_account(int(config.get("owner_account_id") or 0))
-    if not acc:
-        raise TeamError("没有设置团队管理账号（owner account）")
-    if not acc.get("access_token"):
-        raise TeamError("该账号还没有授权，请先在「账号授权」里完成授权")
-    workspace = workspace or acc.get("chatgpt_account_id") or ""
-    if not workspace:
-        raise TeamError("无法确定 workspace_id，请手动填写")
-    if int(acc.get("expires_at") or 0) < time.time() + 120 and acc.get("refresh_token"):
-        acc = _refresh_account_token(acc)
-    proxy_spec = acc.get("proxy") or "auto"
-
-    api = TeamAPI(acc["access_token"], workspace)
-    if proxy_spec not in ("direct", "none"):
-        # Team API 也走代理链路（租用一个中转端口）
-        lease = ProxyLease(proxy_spec, rotate_sid=False)
-        url = lease.__enter__()
-        if url:
-            api.session.proxies = {"http": url, "https": url}
-            api._lease = lease  # type: ignore[attr-defined]
-    return api
+        if int(acc.get("expires_at") or 0) < time.time() + 120 and acc.get("refresh_token"):
+            acc = _refresh_account_token(acc)
+        api = TeamAPI(acc["access_token"], workspace, proxy=proxy_url)
+        api._lease = lease  # type: ignore[attr-defined]
+        return api
+    except Exception:
+        lease.__exit__(None, None, None)
+        raise
 
 
 def close_api(api: TeamAPI) -> None:
@@ -534,11 +546,16 @@ class TeamScheduler:
             if seat["schedule_invite_at"] == 0 and seat["source"] == "rotation" and cfg.get("seat_limit") and active_n >= int(cfg["seat_limit"]):
                 continue
             try:
+                # 高级席位硬约束：本系统只发 prolite（Premium）邀请，不发普通席位
                 res = api.invite([seat["email"]], role=cfg.get("role") or "standard-user",
-                                 seat_type=cfg.get("seat_type") or "prolite", resend_emails=True)
+                                 seat_type="prolite", resend_emails=True)
             except TeamError as exc:
-                db.team_update_seat(seat["id"], status="failed", note=str(exc)[:300])
-                db.team_log(cfg_id, "invite_failed", seat["email"], str(exc)[:300])
+                msg = str(exc)
+                low = msg.lower()
+                if "premium" in low or "prolite" in low or "capacity" in low or "seat" in low:
+                    msg = msg + "（提示：高级席位容量可能未购买/已用尽，请先在 ChatGPT 后台开通 Premium 席位）"
+                db.team_update_seat(seat["id"], status="failed", note=msg[:300])
+                db.team_log(cfg_id, "invite_failed", seat["email"], msg[:300])
                 continue
             already = [e.lower() for e in (res.get("already_member_emails") or [])]
             errored = res.get("errored_emails") or []
@@ -601,10 +618,13 @@ class TeamScheduler:
                     continue
                 try:
                     res = api.invite([seat["email"]], role=cfg.get("role") or "standard-user",
-                                     seat_type=cfg.get("seat_type") or "prolite", resend_emails=True)
+                                     seat_type="prolite", resend_emails=True)
                 except TeamError as exc:
-                    db.team_update_seat(seat["id"], status="failed", note=str(exc)[:300])
-                    db.team_log(cfg_id, "invite_failed", seat["email"], str(exc)[:300])
+                    msg = str(exc)
+                    if any(k in msg.lower() for k in ("premium", "prolite", "capacity", "seat")):
+                        msg += "（提示：高级席位容量可能未购买/已用尽）"
+                    db.team_update_seat(seat["id"], status="failed", note=msg[:300])
+                    db.team_log(cfg_id, "invite_failed", seat["email"], msg[:300])
                     continue
                 if res.get("already_member_emails"):
                     db.team_update_seat(seat["id"], status="active", note="已经是成员")
@@ -744,7 +764,7 @@ def team_invite_now(cfg: dict[str, Any], emails: list[str], ttl_seconds: Optiona
     api = build_api(cfg)
     ttl = int(ttl_seconds if ttl_seconds is not None else (cfg.get("seat_ttl_seconds") or 0))
     res = api.invite(emails, role=cfg.get("role") or "standard-user",
-                     seat_type=cfg.get("seat_type") or "prolite", resend_emails=True)
+                     seat_type="prolite", resend_emails=True)
     now = int(time.time())
     invites = {i.get("email_address", "").lower(): i for i in (res.get("account_invites") or [])}
     already = {e.lower() for e in (res.get("already_member_emails") or [])}

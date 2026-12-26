@@ -215,10 +215,10 @@ input, textarea, select { caret-color: var(--color-accent); }
     </div>
 
     <div class="blk">
-      <div class="blkhead"><h2>代理设置</h2></div>
+      <div class="blkhead"><h2>代理设置（全局，强制）</h2></div>
       <div class="row">
         <div class="field" style="flex:1 1 320px"><label>上游代理（支持 host:port:user:pass / user:pass@host:port / http://... / socks5://...）</label>
-          <input id="px-input" placeholder="proxy.example.com:3010:user-region-US-sid-xxxx:pass；留空=auto（自动检测本地代理）" /></div>
+          <input id="px-input" placeholder="host:port:user-sid-xxxx:pass；留空=未配置（所有操作将被拒绝，绝不直连）" /></div>
         <div class="field" style="flex:0 0 150px"><label>本地中转</label>
           <select id="px-local"><option value="auto" selected>自动探测本地代理</option><option value="direct">不经过本地代理</option></select></div>
         <label class="chk-label"><input type="checkbox" id="px-rotate"> 每次授权轮换 sid</label>
@@ -277,6 +277,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <button class="btn sm" id="team-import" type="button">导入母号</button>
         <button class="btn ghost sm" id="team-refresh" type="button">刷新成员</button>
         <button class="btn ghost sm" id="team-seat-cost" type="button">高级席位价格</button>
+        <button class="btn ghost sm" id="team-iq" type="button">测本车智商</button>
         <button class="btn ghost sm" id="team-run" type="button">立即执行一次</button>
         <button class="btn ghost sm" id="team-new" type="button">新建配置</button>
         <button class="btn danger sm" id="team-del" type="button">删除配置</button>
@@ -288,10 +289,10 @@ input, textarea, select { caret-color: var(--color-accent); }
         <div class="field" style="flex:1 1 220px"><label>workspace_id（留空=用账号的）</label><input id="t-ws" placeholder="留空自动"></div>
         <div class="field" style="flex:0 0 150px"><label>role</label>
           <select id="t-role"><option value="standard-user">standard-user</option><option value="account-admin">account-admin</option></select></div>
-        <div class="field" style="flex:0 0 150px"><label>seat_type（席位类型）</label>
-          <select id="t-seat"><option value="prolite">prolite（高级席位）</option><option value="default">default（标准席位）</option><option value="usage_based">usage_based（按量）</option></select></div>
+        <div class="field" style="flex:0 0 150px"><label>席位类型（强制高级）</label>
+          <select id="t-seat" disabled><option value="prolite">prolite（高级席位）</option></select></div>
         <div class="field" style="flex:0 0 120px"><label>席位有效期(小时)</label><input id="t-ttl" type="number" step="0.1" value="24"></div>
-        <div class="field" style="flex:0 0 110px"><label>轮换席位数量</label><input id="t-limit" type="number" value="1"></div>
+        <div class="field" style="flex:0 0 110px"><label>轮换席位数量</label><input id="t-limit" type="number" value="8"></div>
         <label class="chk-label"><input type="checkbox" id="t-refill" checked> 自动补位</label>
         <label class="chk-label"><input type="checkbox" id="t-fromaccept" checked> TTL 从接受开始</label>
         <label class="chk-label"><input type="checkbox" id="t-enabled" checked> 启用调度</label>
@@ -304,6 +305,7 @@ input, textarea, select { caret-color: var(--color-accent); }
       <div class="muted" style="margin-top:8px;font-size:12.5px">需要 workspace owner/admin 的 Cookie 或 accessToken（普通成员无邀请/踢人权限）。没有账号授权也可以直接「导入母号」。</div>
       <div id="team-meta" class="muted" style="margin-top:8px;font-size:12.5px"></div>
       <div id="seat-cost-panel" class="hidden" style="margin-top:10px"></div>
+      <div id="iq-panel" class="hidden" style="margin-top:10px"></div>
     </div>
 
     <div class="blk">
@@ -743,7 +745,7 @@ function fillTeamForm(cfg) {
   $("#t-role").value = cfg ? cfg.role || "standard-user" : "standard-user";
   $("#t-seat").value = cfg ? cfg.seat_type || "prolite" : "prolite";
   $("#t-ttl").value = cfg ? (cfg.seat_ttl_seconds/3600).toFixed(2) : "24";
-  $("#t-limit").value = cfg ? cfg.seat_limit : 1;
+  $("#t-limit").value = cfg ? cfg.seat_limit : 8;
   $("#t-refill").checked = cfg ? !!cfg.auto_refill : true;
   $("#t-fromaccept").checked = cfg ? !!cfg.ttl_from_accept : true;
   $("#t-enabled").checked = cfg ? !!cfg.enabled : true;
@@ -766,6 +768,7 @@ async function loadTeamConfigs(keep) {
       await loadTeamSnapshot();
       await loadTeamSeats();
       await loadTeamLogs();
+      await loadIQLatest();
     } else {
       currentTeamId = null;
       fillTeamForm(null);
@@ -803,7 +806,7 @@ $("#team-del").onclick = async () => {
   try { await api(`/api/team/configs/${currentTeamId}`, { method: "DELETE" }); currentTeamId = null; toast("已删除"); loadTeamConfigs(); }
   catch (e) { toast("删除失败: " + e.message); }
 };
-$("#team-refresh").onclick = async () => { await loadTeamSnapshot(); await loadTeamSeats(); await loadTeamLogs(); };
+$("#team-refresh").onclick = async () => { await loadTeamSnapshot(); await loadTeamSeats(); await loadTeamLogs(); await loadIQLatest(); };
 
 function fmtMoney(amount, currency, minor) {
   if (amount === null || amount === undefined) return "-";
@@ -844,6 +847,125 @@ $("#team-seat-cost").onclick = async () => {
     toast("查询失败: " + (e.message || e), "error");
   } finally {
     btn.disabled = false; btn.textContent = "高级席位价格";
+  }
+};
+
+
+/* ---------------- 本车智商 ---------------- */
+const IQ_GRADE = { pass: ["正常", "success"], suspect: ["可疑", "running"], downgraded: ["疑似降智", "failed"] };
+
+function iqGaugeSVG(score, grade) {
+  const R = 52, C = 2 * Math.PI * R, frac = Math.max(0, Math.min(100, score)) / 100;
+  const col = grade === "pass" ? "var(--color-ok)" : grade === "suspect" ? "var(--color-warn)" : "var(--color-error)";
+  return `<svg id="iq-gauge" width="132" height="132" viewBox="0 0 132 132">
+    <circle cx="66" cy="66" r="${R}" fill="none" stroke="var(--color-rule)" stroke-width="7"/>
+    <circle cx="66" cy="66" r="${R}" fill="none" stroke="${col}" stroke-width="7"
+      stroke-dasharray="${(C * frac).toFixed(1)} ${C.toFixed(1)}" stroke-linecap="butt"
+      transform="rotate(-90 66 66)"/>
+    <text x="66" y="62" text-anchor="middle" font-family="var(--font-outlier)" font-size="30" font-weight="700" fill="var(--color-ink)">${score}</text>
+    <text x="66" y="84" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--color-muted)">IQ SCORE</text>
+  </svg>`;
+}
+
+function renderIQ(d) {
+  const panel = $("#iq-panel");
+  if (!d) { panel.classList.add("hidden"); return; }
+  const [gLabel, gCls] = IQ_GRADE[d.grade] || ["未知", "queued"];
+  const ts = d.tested_at || d.created_at;
+  const chips = (d.items || []).map(it =>
+    `<span class="badge b-${it.ok ? "success" : "failed"}" title="${esc(it.name)} · ${it.latency_ms}ms${it.error ? " · " + esc(it.error) : ""}"
+       style="font-size:10px;cursor:default">${it.ok ? "✓" : "✗"} ${esc(it.name)}</span>`).join(" ");
+  panel.innerHTML = `
+    <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap">
+      <div>${iqGaugeSVG(d.score, d.grade)}</div>
+      <div style="flex:1;min-width:280px">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+          <b style="font-family:var(--font-display);font-size:15px">本车智商</b>
+          <span class="badge b-${gCls}">${gLabel}</span>
+          <span class="mono muted" style="font-size:12px">${esc(d.model || "")}</span>
+        </div>
+        <div class="mono" style="font-size:12px;color:var(--color-muted);line-height:1.8">
+          抽测账号 <b style="color:var(--color-ink)">${esc(d.account || d.account_email || "-")}</b><br>
+          测试时间 ${esc(ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "-")} · 耗时 ${(d.duration_ms / 1000).toFixed(1)}s · 全程走代理
+        </div>
+        <div style="margin-top:8px;display:flex;gap:4px;flex-wrap:wrap">${chips}</div>
+        <div style="margin-top:8px">
+          <button class="btn ghost sm" id="iq-download" type="button">下载图片</button>
+          <span class="muted" style="font-size:11px;margin-left:8px">固定题库 7 题（指令遵循/陷阱题/算术/解码/捞针/去重/逻辑），确定性判分，分数跨时间可比。≥85 正常，60-84 可疑，&lt;60 疑似降智。</span>
+        </div>
+      </div>
+    </div>`;
+  panel.classList.remove("hidden");
+  $("#iq-download").onclick = () => downloadIQCard(d);
+}
+
+function downloadIQCard(d) {
+  // 把智商面板画成 PNG（canvas 手绘，所见即所得的报告卡）
+  const cv = document.createElement("canvas");
+  cv.width = 640; cv.height = 300;
+  const x = cv.getContext("2d");
+  const [gLabel] = IQ_GRADE[d.grade] || ["未知"];
+  const gcol = d.grade === "pass" ? "#1e7a4f" : d.grade === "suspect" ? "#8a5a00" : "#b03030";
+  x.fillStyle = "#f2f1f4"; x.fillRect(0, 0, 640, 300);
+  x.strokeStyle = "#22232a"; x.lineWidth = 2; x.strokeRect(10, 10, 620, 280);
+  x.strokeStyle = "#22232a"; x.lineWidth = 1; x.beginPath(); x.moveTo(10, 62); x.lineTo(630, 62); x.stroke();
+  x.fillStyle = "#22232a"; x.font = "700 20px 'Microsoft YaHei',sans-serif"; x.fillText("本车智商体检报告", 24, 40);
+  x.textAlign = "right"; x.font = "12px Consolas,monospace"; x.fillStyle = "#55555f";
+  x.fillText(new Date((d.tested_at || d.created_at) * 1000).toLocaleString("zh-CN", { hour12: false }), 616, 40);
+  x.textAlign = "left";
+  // 分数环
+  const cx = 105, cy = 175, R = 62;
+  x.lineWidth = 9; x.strokeStyle = "#d6d4dc";
+  x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.stroke();
+  x.strokeStyle = gcol;
+  x.beginPath(); x.arc(cx, cy, R, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(d.score, 100) / 100); x.stroke();
+  x.fillStyle = "#22232a"; x.font = "700 34px Consolas,monospace"; x.textAlign = "center";
+  x.fillText(String(d.score), cx, cy + 4);
+  x.font = "10px 'Microsoft YaHei',sans-serif"; x.fillStyle = "#55555f"; x.fillText("IQ SCORE", cx, cy + 24);
+  x.textAlign = "left";
+  // 明细
+  x.fillStyle = "#22232a"; x.font = "700 15px 'Microsoft YaHei',sans-serif";
+  x.fillText(gLabel, 200, 110);
+  x.font = "12px Consolas,monospace"; x.fillStyle = "#55555f";
+  x.fillText("model: " + (d.model || "-"), 200, 136);
+  x.fillText("account: " + (d.account || d.account_email || "-"), 200, 158);
+  x.fillText("duration: " + (d.duration_ms / 1000).toFixed(1) + "s · via proxy", 200, 180);
+  let yy = 214;
+  x.font = "12px 'Microsoft YaHei',sans-serif";
+  (d.items || []).forEach((it, i) => {
+    const col = 200 + (i % 4) * 108, row = yy + Math.floor(i / 4) * 26;
+    x.fillStyle = it.ok ? "#1e7a4f" : "#b03030";
+    x.fillText((it.ok ? "✓ " : "✗ ") + it.name, col, row);
+  });
+  const a = document.createElement("a");
+  a.download = `iq-${d.config_id || ""}-${d.score}-${Date.now()}.png`;
+  a.href = cv.toDataURL("image/png");
+  a.click();
+}
+
+async function loadIQLatest() {
+  if (!currentTeamId) { renderIQ(null); return; }
+  try {
+    const d = await api(`/api/team/${currentTeamId}/iq-latest`);
+    renderIQ(d.latest);
+  } catch (e) { renderIQ(null); }
+}
+
+$("#team-iq").onclick = async () => {
+  if (!currentTeamId) { toast("先选择团队配置", "error"); return; }
+  const btn = $("#team-iq"), panel = $("#iq-panel");
+  btn.disabled = true; btn.textContent = "测试中…";
+  panel.classList.remove("hidden");
+  panel.innerHTML = `<div class="muted" style="padding:14px">正在随机抽取成员号跑 7 题体检（走代理，约 10-30 秒）…</div>`;
+  try {
+    const d = await api(`/api/team/${currentTeamId}/iq-test`, { method: "POST" });
+    renderIQ(d);
+    const [gLabel] = IQ_GRADE[d.grade] || ["?"];
+    toast(`本车智商 ${d.score} 分 · ${gLabel}`);
+  } catch (e) {
+    panel.innerHTML = `<div style="color:var(--color-error);padding:14px">测试失败：${esc(e.message || e)}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "测本车智商";
   }
 };
 
@@ -1107,9 +1229,19 @@ function unmaskProxy(v, real) {
   }
   return v;
 }
-function initProxyPanel() {
+async function initProxyPanel() {
   const d = getDefaultProxy();
   const el = $("#px-input");
+  let serverProxy = "";
+  try {
+    const st = await api("/api/settings");
+    serverProxy = st.default_proxy || "";
+  } catch (e) {}
+  if (!serverProxy && d.proxy) {
+    // 旧版 localStorage 默认代理 → 迁移到服务端（所有链路共用，含母号/测活/pipeline）
+    try { await api("/api/settings", { method: "POST", body: JSON.stringify({ default_proxy: d.proxy }) }); serverProxy = d.proxy; } catch (e) {}
+  }
+  d.proxy = serverProxy || d.proxy;
   if (el.dataset.dirty !== "1") el.value = maskProxy(d.proxy || "");
   $("#px-rotate").checked = !!d.rotate_sid;
   $("#px-local").value = d.local || "auto";
@@ -1142,14 +1274,20 @@ $("#px-test").onclick = async () => {
       : `<span style="color:var(--red)">✗ 测试失败</span> ${esc(r.error || r.ip_error || r.openai_error || JSON.stringify(r))}`;
   } catch (e) { $("#px-result").textContent = "测试失败: " + e.message; }
 };
-$("#px-save-default").onclick = () => {
+$("#px-save-default").onclick = async () => {
   const d = getDefaultProxy();
   let v = $("#px-input").value.trim();
   v = unmaskProxy(v, d.proxy || "");
   setDefaultProxy({ proxy: v, rotate_sid: $("#px-rotate").checked, local: $("#px-local").value });
+  try {
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ default_proxy: v }) });
+    $("#px-result").innerHTML = `<span style="color:var(--green)">已保存为全局默认代理（服务端）</span> —— 所有操作强制走代理：账号授权 / 测活 / pipeline / 母号邀请踢人，无代理时拒绝直连`;
+  } catch (e) {
+    $("#px-result").innerHTML = `<span style="color:var(--red)">保存失败: ${esc(e.message)}</span>`;
+    return;
+  }
   $("#px-input").dataset.dirty = "0";
   $("#px-input").value = maskProxy(v);
-  $("#px-result").innerHTML = `<span style="color:var(--green)">已保存为默认代理</span>（新添加的账号/快速登录/刷新都会使用；已有账号请在「编辑」里改）`;
 };
 
 initProxyPanel();

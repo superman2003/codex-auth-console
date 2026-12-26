@@ -15,7 +15,7 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 import db
 from codex_client import AuthError, CodexAuthClient, refresh_tokens
 from manager import JobManager, totp_now
-from proxy_chain import ProxyLease, clear_detect_cache, detect_local_proxies, parse_proxy
+from proxy_chain import ProxyLease, clear_detect_cache, detect_local_proxies, parse_proxy, resolve_account_spec
 import team as team_mod
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -188,14 +188,17 @@ def api_job(job_id: int):
 @app.post("/api/login")
 def api_login():
     body = request.get_json(silent=True) or {}
-    spec = (body.get("proxy") or "auto").strip() or "auto"
+    try:
+        spec, _ = resolve_account_spec(body.get("proxy") or "", body.get("email") or "login", db.default_proxy())
+    except RuntimeError as exc:
+        return jsonify({"ok": False, "error": {"step": "proxy", "message": str(exc)}, "logs": []}), 400
     rotate = bool(body.get("rotate_sid"))
     logs: list[str] = []
     prefer = (body.get("prefer_workspace") or "").strip()
     workspace_id = prefer if prefer and prefer not in ("auto", "personal", "organization", "team") else None
     prefer_kind = "organization" if prefer == "team" else (prefer if prefer in ("personal", "organization") else "")
     try:
-        with ProxyLease(spec, rotate_sid=rotate) as proxy_url:
+        with ProxyLease(spec, rotate_sid=rotate, strict=True) as proxy_url:
             client = CodexAuthClient(proxy=proxy_url, log=logs.append)
             import mail_provider
             res = client.login(body.get("email", "").strip(), body.get("password", ""),
@@ -214,9 +217,12 @@ def api_login():
 @app.post("/api/refresh")
 def api_refresh():
     body = request.get_json(silent=True) or {}
-    spec = (body.get("proxy") or "auto").strip() or "auto"
     try:
-        with ProxyLease(spec, rotate_sid=False) as proxy_url:
+        spec, _ = resolve_account_spec(body.get("proxy") or "", "refresh", db.default_proxy())
+    except RuntimeError as exc:
+        return err(400, str(exc))
+    try:
+        with ProxyLease(spec, rotate_sid=False, strict=True) as proxy_url:
             data = refresh_tokens((body.get("refresh_token") or "").strip(), proxy=proxy_url)
     except AuthError as exc:
         return err(400, str(exc))
@@ -226,6 +232,19 @@ def api_refresh():
 
 
 # ------------------------------ proxy -------------------------------------
+@app.get("/api/settings")
+def api_settings_get():
+    return jsonify({"default_proxy": db.default_proxy()})
+
+
+@app.post("/api/settings")
+def api_settings_set():
+    body = request.get_json(silent=True) or {}
+    if "default_proxy" in body:
+        db.set_setting("default_proxy", (body.get("default_proxy") or "").strip())
+    return jsonify({"ok": True, "default_proxy": db.default_proxy()})
+
+
 @app.get("/api/proxy/detect")
 def api_proxy_detect():
     force = request.args.get("force") in ("1", "true")
@@ -283,8 +302,8 @@ def api_export():
 
 # ------------------------------ 测活 / 自动修复 ------------------------------
 def _health_proxy_lease(acc: dict[str, Any]):
-    spec = (acc.get("proxy") or "auto").strip() or "auto"
-    return ProxyLease(spec, rotate_sid=False)
+    spec, _ = resolve_account_spec(acc.get("proxy") or "", acc["email"], db.default_proxy())
+    return ProxyLease(spec, rotate_sid=False, strict=True)
 
 
 def _save_health(acc_id: int, res: dict[str, Any]) -> None:
@@ -308,7 +327,12 @@ def health_check_one(acc: dict[str, Any], fix: bool = True) -> dict[str, Any]:
     if not acc.get("access_token"):
         out.update({"ok": False, "state": "no_token", "error": "没有 access_token"})
         return out
-    with _health_proxy_lease(acc) as proxy_url:
+    try:
+        lease = _health_proxy_lease(acc)
+    except RuntimeError as exc:
+        out.update({"ok": False, "state": "no_proxy", "error": str(exc)[:200]})
+        return out
+    with lease as proxy_url:
         try:
             res = health_mod.check_usage(acc["access_token"], acc.get("chatgpt_account_id") or "", proxy=proxy_url)
         except health_mod.HealthError as exc:
@@ -575,6 +599,43 @@ def api_team_premium_seat_cost(cid: int):
     finally:
         team_mod.close_api(api)
     return jsonify(result)
+
+
+@app.post("/api/team/<int:cid>/iq-test")
+def api_team_iq_test(cid: int):
+    """随机抽一个本车成员号，跑确定性题库出量化分数（走代理，只读）。"""
+    import iqtest as iq_mod
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    try:
+        api = team_mod.build_api(cfg)
+    except (team_mod.TeamError, RuntimeError) as exc:
+        return err(400, str(exc))
+    try:
+        proxy_url = api.session.proxies.get("http") if api.session.proxies else ""
+        if not proxy_url:
+            return err(400, "内部错误：团队 API 未携带代理")
+        try:
+            acc = iq_mod.pick_random_member_account(cfg, api)
+        except iq_mod.IQError as exc:
+            return err(400, str(exc))
+        try:
+            res = iq_mod.run_iq_test(cfg, acc, proxy_url)
+        except iq_mod.IQError as exc:
+            return err(400, str(exc))
+    finally:
+        team_mod.close_api(api)
+    res["id"] = db.iq_save(cid, res)
+    db.team_log(cid, "iq_test", res["account"], f"本车智商 {res['score']} 分 ({res['grade']}) · {res['model']}")
+    return jsonify(res)
+
+
+@app.get("/api/team/<int:cid>/iq-latest")
+def api_team_iq_latest(cid: int):
+    if not db.team_get_config(cid):
+        return err(404, "配置不存在")
+    return jsonify({"latest": db.iq_latest(cid), "history": db.iq_history(cid)})
 
 
 @app.get("/api/team/<int:cid>/seats")

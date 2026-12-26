@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 import db
 from codex_client import AuthError, CodexAuthClient, extract_user_info, refresh_tokens
-from proxy_chain import ProxyLease, get_local_proxy, test_proxy
+from proxy_chain import ProxyLease, get_local_proxy, resolve_account_spec, test_proxy
 
 try:
     import pyotp
@@ -126,23 +126,21 @@ class JobManager:
         elif prefer in ("personal", "organization", "team"):
             prefer_kind = "organization" if prefer == "team" else prefer
 
-        spec = (acc.get("proxy") or "auto").strip() or "auto"
+        try:
+            spec, _ = resolve_account_spec(acc.get("proxy") or "", acc["email"], db.default_proxy())
+        except RuntimeError as exc:
+            db.update_job(job_id, status="failed", message=str(exc), finished_at=int(time.time()))
+            db.update_account(acc["id"], status="failed", error=str(exc))
+            return
         rotate = bool(acc.get("rotate_sid"))
-        self._log(job_id, f"开始授权 {acc['email']} (代理={spec}{' +轮换sid' if rotate else ''})")
-        with ProxyLease(spec, rotate_sid=rotate) as proxy_url:
+        self._log(job_id, f"开始授权 {acc['email']} (代理={spec[:60]}{' +轮换sid' if rotate else ''})")
+        with ProxyLease(spec, rotate_sid=rotate, strict=True) as proxy_url:
             lease_desc = ""
             try:
-                # 记录本次代理描述
-                if proxy_url is None:
-                    lease_desc = "direct(no proxy)"
-                else:
-                    from proxy_chain import parse_proxy
-                    try:
-                        up = parse_proxy(spec) if spec.lower() not in ("auto", "local", "direct", "none") else None
-                        lease_desc = f"upstream={up.host}:{up.port} " if up else ""
-                        lease_desc += f"relay={proxy_url}"
-                    except Exception:  # noqa: BLE001
-                        lease_desc = f"relay={proxy_url}"
+                from proxy_chain import parse_proxy
+                up = parse_proxy(spec) if spec.lower() not in ("auto", "local", "direct", "none") else None
+                lease_desc = f"upstream={up.host}:{up.port} " if up else ""
+                lease_desc += f"relay={proxy_url}"
             except Exception:  # noqa: BLE001
                 lease_desc = str(proxy_url)
             self._log(job_id, f"代理链路: {lease_desc}")

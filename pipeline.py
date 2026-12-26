@@ -21,7 +21,7 @@ import db
 import health
 from codex_client import AuthError, CodexAuthClient
 from manager import totp_now
-from proxy_chain import ProxyLease
+from proxy_chain import ProxyLease, resolve_account_spec
 
 _executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="pipeline")
 _running: set[str] = set()
@@ -68,12 +68,12 @@ def run_pipeline(cfg: dict[str, Any], email: str) -> dict[str, Any]:
         log("失败：账号缺少密码或 2FA secret")
         raise PipelineError("账号缺少密码或 2FA secret")
 
-    spec = (acc.get("proxy") or "auto").strip() or "auto"
+    spec, _ = resolve_account_spec(acc.get("proxy") or "", acc["email"], db.default_proxy())
     rotate = bool(acc.get("rotate_sid"))
     _update_seat(cfg_id, email, "running", "登录中（第 1 次：个人空间）")
-    log(f"开始 pipeline：{email} →  workspace {ws[:8]}...")
+    log(f"开始 pipeline：{email} →  workspace {ws[:8]}... (代理 {spec[:40]})")
 
-    with ProxyLease(spec, rotate_sid=rotate) as proxy_url:
+    with ProxyLease(spec, rotate_sid=rotate, strict=True) as proxy_url:
         import mail_provider
 
         def login_once(workspace_id: Optional[str], tag: str):

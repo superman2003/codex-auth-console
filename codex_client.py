@@ -139,6 +139,7 @@ class SentinelProvider:
     def get(self, flow: str, did: str, lang: str = "en-US") -> dict[str, Any]:
         p = build_requirements_payload(did, lang)
         sess = requests.Session()
+        sess.trust_env = False
         if self.proxy:
             sess.proxies = {"http": self.proxy, "https": self.proxy}
         headers = {
@@ -270,6 +271,7 @@ class CodexAuthClient:
                  sentinel: Optional[SentinelProvider] = None,
                  log: Optional[Callable[[str], None]] = None):
         self.session = requests.Session()
+        self.session.trust_env = False
         self.timeout = timeout
         self.proxy = proxy
         if proxy:
@@ -553,6 +555,7 @@ class CodexAuthClient:
 # --------------------------------------------------------------------------
 def refresh_tokens(refresh_token: str, proxy: Optional[str] = None, timeout: float = 30.0) -> dict[str, Any]:
     sess = requests.Session()
+    sess.trust_env = False
     if proxy:
         sess.proxies = {"http": proxy, "https": proxy}
     form = {
