@@ -132,11 +132,24 @@ def _ask(token: str, workspace_id: str, model: str, prompt: str,
         "include": [],
     }
     t0 = time.time()
-    try:
-        resp = sess.post(RESPONSES_URL, headers=_codex_headers(token, workspace_id),
-                         json=body, stream=True, timeout=timeout)
-    except requests.RequestException as exc:
-        return {"text": "", "latency_ms": int((time.time() - t0) * 1000), "error": str(exc)[:200]}
+    resp = None
+    conn_err = ""
+    for attempt in range(3):  # 代理抖动重试：网络错误不该扣智商分
+        try:
+            resp = sess.post(RESPONSES_URL, headers=_codex_headers(token, workspace_id),
+                             json=body, stream=True, timeout=timeout)
+            break
+        except requests.RequestException as exc:
+            conn_err = str(exc)[:200]
+            if attempt < 2:
+                try:
+                    sess.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(1.0 + attempt)
+    if resp is None:
+        return {"text": "", "latency_ms": int((time.time() - t0) * 1000),
+                "error": "网络错误(已重试): " + conn_err}
     latency = int((time.time() - t0) * 1000)
     if resp.status_code != 200:
         return {"text": "", "latency_ms": latency,

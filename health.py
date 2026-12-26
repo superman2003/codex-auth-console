@@ -49,11 +49,23 @@ def check_usage(access_token: str, chatgpt_account_id: str = "",
                 proxy: Optional[str] = None, timeout: float = 20.0) -> dict[str, Any]:
     """测活 + 额度查询。返回 {ok, status, plan_type, email, primary, secondary, credits, raw}。"""
     sess = _session(proxy)
-    try:
-        resp = sess.get(f"{BASE}/wham/usage", headers=codex_headers(access_token, chatgpt_account_id),
-                        timeout=timeout)
-    except requests.RequestException as exc:
-        raise HealthError(f"网络请求失败: {exc}") from exc
+    resp = None
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):  # 住宅代理抖动重试，丢弃死连接退避 1s/2s
+        try:
+            resp = sess.get(f"{BASE}/wham/usage", headers=codex_headers(access_token, chatgpt_account_id),
+                            timeout=timeout)
+            break
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt < 2:
+                try:
+                    sess.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(1.0 + attempt)
+    if resp is None:
+        raise HealthError(f"网络请求失败（已重试 3 次）: {last_exc}") from last_exc
     out: dict[str, Any] = {"status": resp.status_code, "ok": resp.status_code == 200, "checked_at": int(time.time())}
     if resp.status_code != 200:
         out["error"] = resp.text[:240]
@@ -100,11 +112,23 @@ def accept_invite(access_token: str, workspace_id: str,
         "referer": "https://chatgpt.com/",
         "user-agent": UA,
     }
-    try:
-        resp = sess.post(f"{BASE}/accounts/{workspace_id}/invites/accept",
-                         headers=headers, data="", timeout=timeout)
-    except requests.RequestException as exc:
-        raise HealthError(f"网络请求失败: {exc}") from exc
+    resp = None
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            resp = sess.post(f"{BASE}/accounts/{workspace_id}/invites/accept",
+                             headers=headers, data="", timeout=timeout)
+            break
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt < 2:
+                try:
+                    sess.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(1.0 + attempt)
+    if resp is None:
+        raise HealthError(f"网络请求失败（已重试 3 次）: {last_exc}") from last_exc
     if resp.status_code >= 400:
         raise HealthError(f"接受邀请失败（HTTP {resp.status_code}）: {resp.text[:240]}", status=resp.status_code)
     try:

@@ -63,10 +63,24 @@ class TeamAPI:
 
     def _req(self, method: str, path: str, *, json_body: Any = None, params: Optional[dict[str, Any]] = None) -> Any:
         url = BASE + path
-        try:
-            resp = self.session.request(method, url, json=json_body, params=params, timeout=self.timeout)
-        except requests.RequestException as exc:
-            raise TeamError(f"网络请求失败: {exc}") from exc
+        resp = None
+        last_exc: Optional[Exception] = None
+        # 住宅代理出口偶发抖动（SSL EOF / 连接重置）—— 网络层错误重试 3 次，
+        # 每次丢弃旧连接池（死隧道）重新 CONNECT，退避 1s/2s。HTTP 层错误不重试。
+        for attempt in range(3):
+            try:
+                resp = self.session.request(method, url, json=json_body, params=params, timeout=self.timeout)
+                break
+            except requests.RequestException as exc:
+                last_exc = exc
+                if attempt < 2:
+                    try:
+                        self.session.close()  # 丢弃死连接，下次重新建隧道
+                    except Exception:  # noqa: BLE001
+                        pass
+                    time.sleep(1.0 + attempt)
+        if resp is None:
+            raise TeamError(f"网络请求失败（已重试 3 次）: {last_exc}") from last_exc
         if resp.status_code >= 400:
             detail = resp.text[:500]
             code = ""
