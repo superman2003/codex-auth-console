@@ -145,7 +145,7 @@ def _migrate(c: sqlite3.Connection) -> None:
     for col, ddl in (
         ("token_exp", "ALTER TABLE team_configs ADD COLUMN token_exp INTEGER NOT NULL DEFAULT 0"),
         ("cookie", "ALTER TABLE team_configs ADD COLUMN cookie TEXT NOT NULL DEFAULT ''"),
-        ("auto_pipeline", "ALTER TABLE team_configs ADD COLUMN auto_pipeline INTEGER NOT NULL DEFAULT 1"),
+        ("auto_pipeline", "ALTER TABLE team_configs ADD COLUMN auto_pipeline INTEGER NOT NULL DEFAULT 0"),
         ("proxy", "ALTER TABLE team_configs ADD COLUMN proxy TEXT NOT NULL DEFAULT ''"),
         ("sub2api_group_id", "ALTER TABLE team_configs ADD COLUMN sub2api_group_id INTEGER NOT NULL DEFAULT 0"),
         ("sub2api_group_name", "ALTER TABLE team_configs ADD COLUMN sub2api_group_name TEXT NOT NULL DEFAULT ''"),

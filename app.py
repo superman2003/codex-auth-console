@@ -712,7 +712,8 @@ def api_team_invite(cid: int):
     ttl = b.get("ttl_seconds")
     try:
         res = team_mod.team_invite_now(cfg, emails, ttl_seconds=int(ttl) if ttl is not None else None,
-                                       source=(b.get("source") or "manual"))
+                                       source=(b.get("source") or "manual"),
+                                       pipeline_override=bool(b.get("auto_pipeline")))
     except team_mod.TeamError as exc:
         return err(400, str(exc))
     return jsonify({"ok": True, "result": res, "credentials": imp})

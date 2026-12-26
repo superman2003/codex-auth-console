@@ -309,7 +309,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <label class="chk-label"><input type="checkbox" id="t-refill" checked> 自动补位</label>
         <label class="chk-label"><input type="checkbox" id="t-fromaccept" checked> TTL 从接受开始</label>
         <label class="chk-label"><input type="checkbox" id="t-enabled" checked> 启用调度</label>
-        <label class="chk-label" title="邀请成功后自动登录子号接受邀请并重登团队空间出 token"><input type="checkbox" id="t-autopipe" checked> 自动接受+授权</label>
+        <label class="chk-label" title="总开关：任何途径邀请成功后都自动登录子号接受邀请、重登团队空间出 token 并推送 sub2api。默认关 —— 只邀请不授权"><input type="checkbox" id="t-autopipe"> 自动接受+授权+推送</label>
         <div class="field" style="flex:0 0 190px"><label>sub2api 分组（自动推送）</label>
           <select id="t-s2group"><option value="">不推送</option></select></div>
         <button class="btn" id="team-save" type="button">保存</button>
@@ -328,6 +328,7 @@ input, textarea, select { caret-color: var(--color-accent); }
       <div class="row" style="margin-bottom:10px">
         <div class="field" style="flex:1 1 420px"><label>成员（每行一个，支持带凭证）</label><textarea id="team-invite-emails" style="min-height:90px" placeholder="email----密码----2FA密钥&#10;a@example.com----pass123----ABCD1234&#10;也可只填邮箱（但自动授权需要凭证）"></textarea></div>
         <div class="field" style="flex:0 0 160px"><label>TTL(小时，留空=配置值)</label><input id="team-invite-ttl" type="number" step="0.1"></div>
+        <label class="chk-label" title="只对本批邀请生效：邀请后自动登录接受、拿 token 并推送（不改动总开关）"><input type="checkbox" id="team-invite-autopipe"> 这批自动授权+推送</label>
         <button class="btn" id="team-invite-btn" type="button">立即邀请</button>
       </div>
       <table>
@@ -765,7 +766,7 @@ function fillTeamForm(cfg) {
   $("#t-refill").checked = cfg ? !!cfg.auto_refill : true;
   $("#t-fromaccept").checked = cfg ? !!cfg.ttl_from_accept : true;
   $("#t-enabled").checked = cfg ? !!cfg.enabled : true;
-  $("#t-autopipe").checked = cfg ? !!cfg.auto_pipeline : true;
+  $("#t-autopipe").checked = cfg ? !!cfg.auto_pipeline : false;
   $("#t-token").value = "";
 }
 
@@ -1150,7 +1151,7 @@ $("#team-invite-btn").onclick = async () => {
   const emails = $("#team-invite-emails").value.split(/\n|,|;/).map(x => x.trim()).filter(Boolean);
   if (!emails.length) return toast("填邮箱");
   const ttlH = $("#team-invite-ttl").value;
-  const body = { emails };
+  const body = { emails, auto_pipeline: $("#team-invite-autopipe").checked };
   if (ttlH !== "") body.ttl_seconds = Math.round(parseFloat(ttlH) * 3600);
   try {
     const r = await api(`/api/team/${currentTeamId}/invite`, { method: "POST", body: JSON.stringify(body) });

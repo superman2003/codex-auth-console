@@ -758,9 +758,9 @@ def premium_seat_cost(api: TeamAPI) -> dict[str, Any]:
 
 
 
-def _maybe_trigger_pipeline(cfg: dict[str, Any], email: str) -> None:
-    """邀请成功后若开启 auto_pipeline，后台自动执行 登录→接受→团队空间重登。"""
-    if not cfg.get("auto_pipeline", 1):
+def _maybe_trigger_pipeline(cfg: dict[str, Any], email: str, force: bool = False) -> None:
+    """邀请成功后若开启 auto_pipeline（或本次显式指定），后台自动执行 登录→接受→团队空间重登。"""
+    if not force and not cfg.get("auto_pipeline", 0):
         return
     try:
         import pipeline
@@ -826,7 +826,7 @@ def parse_member_lines(raw_lines: list[str]) -> tuple[list[str], dict[str, int]]
 
 
 def team_invite_now(cfg: dict[str, Any], emails: list[str], ttl_seconds: Optional[int] = None,
-                    source: str = "manual") -> dict[str, Any]:
+                    source: str = "manual", pipeline_override: bool = False) -> dict[str, Any]:
     api = build_api(cfg)
     ttl = int(ttl_seconds if ttl_seconds is not None else (cfg.get("seat_ttl_seconds") or 0))
     res = api.invite(emails, role=cfg.get("role") or "standard-user",
@@ -855,7 +855,7 @@ def team_invite_now(cfg: dict[str, Any], emails: list[str], ttl_seconds: Optiona
             db.team_add_seat(cfg["id"], fields)
         db.team_log(cfg["id"], "invite", e, f"手动邀请 {res.get('errored_emails') and '（部分失败）' or '成功'}")
         if e in invites or e in already:
-            _maybe_trigger_pipeline(cfg, e)
+            _maybe_trigger_pipeline(cfg, e, force=pipeline_override)
     return res
 
 
