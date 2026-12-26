@@ -291,7 +291,8 @@ input, textarea, select { caret-color: var(--color-accent); }
         <button class="btn ghost sm" id="team-refresh" type="button">刷新成员</button>
         <button class="btn ghost sm" id="team-seat-cost" type="button">高级席位价格</button>
         <select id="team-iq-acc" style="width:170px" title="智商抽测账号"><option value="">随机抽测</option></select>
-        <button class="btn ghost sm" id="team-iq" type="button">测本车智商</button>
+        <button class="btn ghost sm" id="team-iq" type="button" title="鹈鹕图(能力) + 数字指纹(掉包) 双项并行">测本车智商</button>
+        <button class="btn ghost sm" id="team-batch" type="button" title="全车所有成员号并发检测：每号鹈鹕+指纹双项">全车批量检测</button>
         <button class="btn ghost sm" id="team-run" type="button">立即执行一次</button>
         <button class="btn ghost sm" id="team-new" type="button">新建配置</button>
         <button class="btn danger sm" id="team-del" type="button">删除配置</button>
@@ -322,7 +323,9 @@ input, textarea, select { caret-color: var(--color-accent); }
       <div class="muted" style="margin-top:8px;font-size:12.5px">需要 workspace owner/admin 的 Cookie 或 accessToken（普通成员无邀请/踢人权限）。没有账号授权也可以直接「导入母号」。</div>
       <div id="team-meta" class="muted" style="margin-top:8px;font-size:12.5px"></div>
       <div id="seat-cost-panel" class="hidden" style="margin-top:10px"></div>
+      <div id="batch-panel" class="hidden" style="margin-top:10px"></div>
       <div id="iq-panel" class="hidden" style="margin-top:10px"></div>
+      <div id="fp-panel" class="hidden" style="margin-top:10px"></div>
     </div>
 
     <div class="blk">
@@ -785,7 +788,7 @@ async function loadTeamConfigs(keep) {
       if (!keep || !teamConfigs.find(c => c.id === currentTeamId)) currentTeamId = teamConfigs[0].id;
       sel.value = String(currentTeamId);
       fillTeamForm(teamCfgById(currentTeamId));
-      await Promise.allSettled([loadTeamSnapshot(), loadTeamSeats(), loadTeamLogs(), loadIQLatest()]);
+      await Promise.allSettled([loadTeamSnapshot(), loadTeamSeats(), loadTeamLogs(), loadIQLatest(), loadFPLatest(), loadBatchLatest()]);
     } else {
       currentTeamId = null;
       fillTeamForm(null);
@@ -825,7 +828,7 @@ $("#team-del").onclick = async () => {
   try { await api(`/api/team/configs/${currentTeamId}`, { method: "DELETE" }); currentTeamId = null; toast("已删除"); loadTeamConfigs(); }
   catch (e) { toast("删除失败: " + e.message); }
 };
-$("#team-refresh").onclick = async () => { await Promise.allSettled([loadTeamSnapshot(), loadTeamSeats(), loadTeamLogs(), loadIQLatest()]); };
+$("#team-refresh").onclick = async () => { await Promise.allSettled([loadTeamSnapshot(), loadTeamSeats(), loadTeamLogs(), loadIQLatest(), loadFPLatest(), loadBatchLatest()]); };
 
 function fmtMoney(amount, currency, minor) {
   if (amount === null || amount === undefined) return "-";
@@ -905,6 +908,61 @@ function renderIQ(d) {
   };
 }
 
+function renderFP(d) {
+  const panel = $("#fp-panel");
+  if (!d) { panel.classList.add("hidden"); return; }
+  const ts = d.tested_at || d.created_at;
+  const prob = d.probability != null ? (d.probability * 100).toFixed(1) + "%" : "-";
+  const match = d.prediction && d.model && d.prediction === d.model;
+  const decisionZh = { scored: "三样本有效", partial: "部分样本有效", unscorable: "无法评分", not_model: "非模型输出" }[d.decision] || d.decision || "-";
+  const headColor = match ? "var(--green)" : "var(--red, #c00)";
+  const rows = (d.ranking || []).slice(0, 6).map((r, i) => {
+    const p = r.probability != null ? r.probability : 0;
+    const w = Math.max(2, Math.round(p * 100));
+    const hl = i === 0 ? "font-weight:600" : "";
+    return `<div style="display:flex;align-items:center;gap:8px;${hl};font-size:12.5px;padding:2px 0">
+      <span class="mono" style="flex:0 0 170px">${esc(r.model)}</span>
+      <div style="flex:1;height:8px;background:var(--color-line,#e5e5e5);border-radius:4px;overflow:hidden">
+        <div style="width:${w}%;height:100%;background:${i === 0 ? (match ? "var(--green)" : "#e6a23c") : "#bbb"};border-radius:4px"></div>
+      </div>
+      <span class="mono muted" style="flex:0 0 60px;text-align:right">${(p * 100).toFixed(1)}%</span>
+    </div>`;
+  }).join("");
+  const samplesInfo = (d.samples || []).map(s =>
+    `<span class="mono muted" style="font-size:11.5px">${s.got}/${s.expected}${s.valid ? "" : " ✗"}</span>`
+  ).join(" · ");
+  panel.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap">
+      <b style="font-family:var(--font-display);font-size:15px">模型指纹 · 数字分布（Dubias）</b>
+      <span class="mono muted" style="font-size:12px">声明模型 ${esc(d.model || "")}</span>
+      <span class="mono" style="font-size:12px;color:var(--color-muted)">
+        抽测 <b style="color:var(--color-ink)">${esc(d.account || d.account_email || "-")}</b>
+        · ${esc(ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "-")}
+        · 耗时 ${((d.duration_ms || 0) / 1000).toFixed(1)}s · ${esc(decisionZh)}
+      </span>
+    </div>
+    <div style="padding:10px 12px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-panel,#fafafa)">
+      <div style="font-size:14px;margin-bottom:8px">
+        指纹最接近：<b class="mono" style="color:${headColor};font-size:15px">${esc(d.prediction || "(无排名)")}</b>
+        ${d.probability != null ? `<span class="muted" style="font-size:12.5px">（置信 ${prob}）</span>` : ""}
+        ${match ? `<span style="color:var(--green);font-size:12.5px;margin-left:8px">✓ 与声明模型一致</span>`
+                : (d.prediction ? `<span style="color:var(--red,#c00);font-size:12.5px;margin-left:8px">✗ 与声明模型不符 —— 疑似掉包/降级</span>` : "")}
+      </div>
+      ${rows}
+      <div style="margin-top:6px">${samplesInfo}</div>
+      <div class="muted" style="font-size:11.5px;margin-top:6px">闭集排名：库外模型也会得到「最接近」候选；多次抽测结果一致才可作结论。参考库 lm.ikale.io（github.com/Ikaleio/dubias）</div>
+    </div>`;
+  panel.classList.remove("hidden");
+}
+
+async function loadFPLatest() {
+  if (!currentTeamId) { renderFP(null); return; }
+  try {
+    const d = await api(`/api/team/${currentTeamId}/fp-latest`);
+    renderFP(d.latest);
+  } catch (e) { renderFP(null); }
+}
+
 async function loadIQLatest() {
   loadIQCandidates();
   if (!currentTeamId) { renderIQ(null); return; }
@@ -936,19 +994,155 @@ async function loadIQCandidates() {
 
 $("#team-iq").onclick = async () => {
   if (!currentTeamId) { toast("先选择团队配置", "error"); return; }
-  const btn = $("#team-iq"), panel = $("#iq-panel");
+  const btn = $("#team-iq"), panel = $("#iq-panel"), fpp = $("#fp-panel");
   const wantEmail = ($("#team-iq-acc") || {}).value || "";
   btn.disabled = true; btn.textContent = "测试中…";
+  const who = esc(wantEmail || "随机成员号");
   panel.classList.remove("hidden");
-  panel.innerHTML = `<div class="muted" style="padding:14px">正在用 ${esc(wantEmail || "随机成员号")} 画鹈鹕（走代理，约 20-60 秒）…</div>`;
+  panel.innerHTML = `<div class="muted" style="padding:14px">正在用 ${who} 跑双项检测：鹈鹕图 + 数字指纹并行（约 1-2 分钟）…</div>`;
+  fpp.classList.add("hidden");
   try {
-    const d = await api(`/api/team/${currentTeamId}/iq-test`, { method: "POST", body: JSON.stringify(wantEmail ? { email: wantEmail } : {}) });
-    renderIQ(d);
-    toast("鹈鹕图已生成，肉眼验收");
+    const d = await api(`/api/team/${currentTeamId}/full-check`, { method: "POST", body: JSON.stringify(wantEmail ? { email: wantEmail } : {}) });
+    if (d.iq) renderIQ(d.iq);
+    else panel.innerHTML = `<div style="color:var(--color-error);padding:14px">鹈鹕测试失败：${esc(d.iq_error || "未知")}</div>`;
+    if (d.fp) renderFP(d.fp);
+    else if (d.fp_error) {
+      fpp.classList.remove("hidden");
+      fpp.innerHTML = `<div style="color:var(--color-error);padding:14px">指纹测试失败：${esc(d.fp_error)}</div>`;
+    }
+    const fpMatch = d.fp && d.fp.prediction && d.fp.prediction === d.fp.model;
+    if (d.fp && !fpMatch && d.fp.prediction) toast("注意：指纹偏向 " + d.fp.prediction + "，与声明模型不符", "error");
+    else toast("双项检测完成 · " + (d.account || ""));
   } catch (e) {
     panel.innerHTML = `<div style="color:var(--color-error);padding:14px">测试失败：${esc(e.message || e)}</div>`;
   } finally {
     btn.disabled = false; btn.textContent = "测本车智商";
+  }
+};
+
+async function loadBatchLatest() {
+  if (!currentTeamId) { renderBatch(null); return; }
+  try {
+    // 先确保成员列表已加载（两队并行刷新时这里可能先跑），严格只显示在团成员
+    if (!window._teamMemberEmails) { try { await loadTeamSnapshot(); } catch (e) { /* 忽略 */ } }
+    const d = await api(`/api/team/${currentTeamId}/batch-latest`);
+    const iqMap = {}, fpMap = {};
+    for (const r of d.iq || []) iqMap[r.account_email] = r;
+    for (const r of d.fp || []) fpMap[r.account_email] = r;
+    let emails = [...new Set([...Object.keys(iqMap), ...Object.keys(fpMap)])].sort();
+    if (window._teamMemberEmails && window._teamMemberEmails.size) {
+      emails = emails.filter(em => window._teamMemberEmails.has(em.toLowerCase()));
+    }
+    window._batchIQMap = iqMap; window._batchFPMap = fpMap;
+    if (!emails.length) { renderBatch(null); return; }
+    const results = emails.map(em => ({ account: em, iq: iqMap[em], fp: fpMap[em] }));
+    renderBatch({ results, total: emails.length, ok: emails.length, duration_ms: 0, static: true });
+  } catch (e) { /* 无数据不阻塞 */ }
+}
+
+function renderBatch(d) {
+  const panel = $("#batch-panel");
+  if (!d) { panel.classList.add("hidden"); return; }
+  const rows = (d.results || []).map((r, i) => {
+    if (r.pending) {
+      return `<tr><td class="mono" style="font-size:12.5px">${esc(r.account)}</td>
+        <td colspan="2" class="muted" style="font-size:12px">检测中…</td>
+        <td><span class="muted" style="font-size:12.5px">⏳</span></td></tr>`;
+    }
+    const pel = ((r.iq || {}).pelican) || {};
+    const stats = pel.stats || {};
+    const thumb = pel.svg
+      ? `<img data-act="thumb" data-i="${i}" style="height:44px;width:66px;object-fit:contain;border:1px solid var(--color-line);border-radius:4px;background:#fff;cursor:pointer;vertical-align:middle" src="data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(pel.svg)))}">`
+      : `<span style="color:var(--red,#c00);font-size:12px">✗</span>`;
+    const fp = r.fp || {};
+    const prob = fp.probability != null ? (fp.probability * 100).toFixed(0) + "%" : "-";
+    const fpMatch = fp.prediction && fp.model && fp.prediction === fp.model;
+    const fpCell = fp.prediction
+      ? `<span class="mono" style="color:${fpMatch ? "var(--green)" : "var(--red,#c00)"};font-size:12.5px">${esc(fp.prediction)} ${prob}</span>`
+      : (r.fp ? `<span style="color:var(--red,#c00);font-size:12px">✗ ${esc((r.fp_error || fp.decision || "失败").slice(0, 40))}</span>`
+              : `<span class="muted" style="font-size:12px">未测</span>`);
+    let verdict, vColor;
+    if (!r.iq && !r.fp) { verdict = r.pending ? "⏳" : "未测"; vColor = "var(--muted)"; }
+    else if (fp.prediction && !fpMatch) { verdict = "指纹不符"; vColor = "var(--red,#c00)"; }
+    else if (!pel.svg) { verdict = "鹈鹕失败"; vColor = "#e6a23c"; }
+    else if ((stats.elements || 0) < 50) { verdict = "图过于简单"; vColor = "#e6a23c"; }
+    else { verdict = "正常"; vColor = "var(--green)"; }
+    return `<tr data-act="row" data-i="${i}" style="cursor:pointer">
+      <td class="mono" style="font-size:12.5px">${esc(r.account)}</td>
+      <td>${thumb} <span class="mono muted" style="font-size:11.5px">${pel.svg ? (stats.elements || 0) + "元素" : (r.iq ? esc((r.iq_error || "失败").slice(0, 30)) : "未测")}</span></td>
+      <td>${fpCell}</td>
+      <td><b style="color:${vColor};font-size:12.5px">${verdict}</b></td>
+    </tr>`;
+  }).join("");
+  panel.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap">
+      <b style="font-family:var(--font-display);font-size:15px">全车批量检测</b>
+      <span class="mono muted" style="font-size:12px">${d.static ? "每号最新结果" : `${d.ok}/${d.total} 号完成`}${d.duration_ms ? " · 总耗时 " + ((d.duration_ms || 0) / 1000).toFixed(0) + "s" : ""} · 点行查看详情，点缩略图放大</span>
+    </div>
+    <table>
+      <thead><tr><th style="text-align:left">账号</th><th style="text-align:left">鹈鹕图</th><th style="text-align:left">指纹预测</th><th style="text-align:left">判定</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+  panel.classList.remove("hidden");
+  panel.querySelectorAll("[data-act]").forEach(el => {
+    el.onclick = (ev) => {
+      const r = (d.results || [])[+(el.dataset.i || 0)];
+      if (!r) return;
+      if (el.dataset.act === "thumb") {
+        ev.stopPropagation();
+        const pel = ((r.iq || {}).pelican) || {};
+        if (pel.svg) {
+          const w = window.open("", "_blank");
+          if (w) { w.document.write(pel.svg); w.document.close(); }
+        }
+        return;
+      }
+      if (r.iq) renderIQ(r.iq);
+      if (r.fp) renderFP(r.fp);
+      $("#iq-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+  });
+}
+
+let _batchTimer = null;
+$("#team-batch").onclick = async () => {
+  if (!currentTeamId) { toast("先选择团队配置", "error"); return; }
+  const btn = $("#team-batch"), panel = $("#batch-panel");
+  btn.disabled = true; btn.textContent = "批量检测中…";
+  panel.classList.remove("hidden");
+  panel.innerHTML = `<div class="muted" style="padding:14px">全车并发检测启动中…</div>`;
+  if (_batchTimer) { clearInterval(_batchTimer); _batchTimer = null; }
+  try {
+    const start = await api(`/api/team/${currentTeamId}/full-check-all`, { method: "POST", body: "{}" });
+    const cid = currentTeamId, since = start.since;
+    const accList = start.accounts || [];
+    const poll = async () => {
+      let st;
+      try { st = await api(`/api/team/${cid}/batch-status?since=${since}`); }
+      catch (e) { return; }  // 网络抖动下一轮再说
+      const iqMap = {}, fpMap = {};
+      for (const r of st.iq || []) iqMap[r.account_email] = r;
+      for (const r of st.fp || []) fpMap[r.account_email] = r;
+      const results = accList.map(em => {
+        const iq = iqMap[em], fp = fpMap[em];
+        if (!iq && !fp) return { account: em, pending: true };
+        return { account: em, iq, fp, iq_error: iq ? "" : "未完成", fp_error: fp ? "" : "未完成" };
+      });
+      renderBatch({ results, total: accList.length, ok: results.filter(r => !r.pending).length, duration_ms: 0, live: st.running });
+      if (!st.running && results.every(r => !r.pending)) {
+        clearInterval(_batchTimer); _batchTimer = null;
+        btn.disabled = false; btn.textContent = "全车批量检测";
+        const bad = results.filter(r => r.fp && r.fp.prediction && r.fp.prediction !== r.fp.model).length;
+        toast(`批量检测完成` + (bad ? ` · ${bad} 号指纹不符` : ""), bad ? "error" : "ok");
+      }
+    };
+    await poll();
+    _batchTimer = setInterval(poll, 4000);
+    // 兜底：15 分钟还没完也停轮询
+    setTimeout(() => { if (_batchTimer) { clearInterval(_batchTimer); _batchTimer = null; btn.disabled = false; btn.textContent = "全车批量检测"; } }, 15 * 60 * 1000);
+  } catch (e) {
+    panel.innerHTML = `<div style="color:var(--color-error);padding:14px">批量检测失败：${esc(e.message || e)}</div>`;
+    btn.disabled = false; btn.textContent = "全车批量检测";
   }
 };
 
@@ -1032,6 +1226,7 @@ async function loadTeamSnapshot() {
   if (seats.error) meta.push("席位错误: " + seats.error);
   if (sub.error) meta.push("订阅错误: " + sub.error);
   $("#team-meta").innerHTML = meta.join(" · ");
+  window._teamMemberEmails = new Set(u.map(x => (x.email || "").toLowerCase()));
   const rows = [];
   u.forEach(x => rows.push({ email: x.email, kind: "成员", role: x.role, seat: x.seat_type, ts: x.created_time, raw: x }));
   inv.forEach(x => rows.push({ email: x.email_address, kind: "邀请中", role: x.role, seat: x.seat_type, ts: x.created_time, raw: x }));
@@ -1044,6 +1239,7 @@ async function loadTeamSnapshot() {
       <td>${esc(r.role || "-")} / ${esc(seatName(r.seat))}</td>
       <td class="mono" style="font-size:11px">${esc(r.ts || "-")}</td>
       <td><div class="actions">
+        <button class="btn ghost sm" onclick="teamShowIQ(${jsq(r.email)})" title="查看该号最新鹈鹕+指纹结果">智商</button>
         <button class="btn sm" onclick="teamScheduleKick(${jsq(r.email)})">定时踢出</button>
         <button class="btn danger sm" onclick="teamRemoveNow(${jsq(r.email)})">立即踢出</button>
       </div></td>
@@ -1073,6 +1269,22 @@ async function loadTeamSeats() {
       </div></td></tr>`;
   }).join("");
 }
+
+window.teamShowIQ = async (email) => {
+  const em = (email || "").toLowerCase();
+  let iq = (window._batchIQMap || {})[em] || (window._batchIQMap || {})[email];
+  let fp = (window._batchFPMap || {})[em] || (window._batchFPMap || {})[email];
+  if (!iq && !fp) {
+    // 映射键是原始大小写，做一次不区分大小写查找
+    for (const [k, v] of Object.entries(window._batchIQMap || {})) if (k.toLowerCase() === em) { iq = v; break; }
+    for (const [k, v] of Object.entries(window._batchFPMap || {})) if (k.toLowerCase() === em) { fp = v; break; }
+  }
+  if (!iq && !fp) { toast("该号还没有检测结果 —— 先跑一次批量检测或单测", "error"); return; }
+  if (iq) renderIQ(iq); else $("#iq-panel").classList.add("hidden");
+  if (fp) renderFP(fp); else $("#fp-panel").classList.add("hidden");
+  $("#batch-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  toast("查看 " + email + " 的检测结果");
+};
 
 window.teamScheduleKick = async (email) => {
   const cfg = teamCfgById(currentTeamId) || {};

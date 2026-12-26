@@ -206,7 +206,8 @@ def run_iq_test(cfg: dict[str, Any], account: dict[str, Any], proxy_url: str,
 
     sess = requests.Session()
     sess.trust_env = False
-    sess.proxies = {"http": proxy_url, "https": proxy_url}
+    if proxy_url:
+        sess.proxies = {"http": proxy_url, "https": proxy_url}
 
     model = pick_model(sess, account["access_token"], ws)
     if not model:

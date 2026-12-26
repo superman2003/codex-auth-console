@@ -109,6 +109,18 @@ def _init(c: sqlite3.Connection) -> None:
             duration_ms INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS fp_tests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            config_id INTEGER NOT NULL,
+            account_email TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            decision TEXT NOT NULL DEFAULT '',
+            prediction TEXT NOT NULL DEFAULT '',
+            probability REAL,
+            detail TEXT NOT NULL DEFAULT '',
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS jobs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             account_id INTEGER NOT NULL,
@@ -232,6 +244,83 @@ def iq_latest(config_id: int) -> Optional[dict[str, Any]]:
 def iq_history(config_id: int, limit: int = 30) -> list[dict[str, Any]]:
     rows = conn().execute(
         "SELECT id,account_email,model,score,grade,duration_ms,created_at FROM iq_tests"
+        " WHERE config_id=? ORDER BY id DESC LIMIT ?", (config_id, limit)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def iq_since(config_id: int, since_ts: int) -> list[dict[str, Any]]:
+    """批量检测增量查询：created_at >= since 的鹈鹕结果（含解析后的 detail），每账号只留最新一条。"""
+    rows = conn().execute(
+        "SELECT * FROM iq_tests WHERE config_id=? AND created_at>=? ORDER BY id", (config_id, since_ts)).fetchall()
+    by_acc: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        out = dict(row)
+        try:
+            detail = json.loads(out.pop("detail") or "{}")
+        except ValueError:
+            detail = {}
+        if isinstance(detail, list):
+            out["items"], out["pelican"] = detail, {}
+        else:
+            out["items"], out["pelican"] = detail.get("items") or [], detail.get("pelican") or {}
+        by_acc[out["account_email"]] = out
+    return list(by_acc.values())
+
+
+def fp_since(config_id: int, since_ts: int) -> list[dict[str, Any]]:
+    """批量检测增量查询：指纹结果（含 ranking/samples），每账号只留最新一条。"""
+    rows = conn().execute(
+        "SELECT * FROM fp_tests WHERE config_id=? AND created_at>=? ORDER BY id", (config_id, since_ts)).fetchall()
+    by_acc: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        out = dict(row)
+        try:
+            detail = json.loads(out.pop("detail") or "{}")
+        except ValueError:
+            detail = {}
+        out["ranking"] = detail.get("ranking") or []
+        out["samples"] = detail.get("samples") or []
+        out["family_prediction"] = detail.get("family_prediction", "")
+        by_acc[out["account_email"]] = out
+    return list(by_acc.values())
+
+
+# ---------------------------- fp_tests ------------------------------------
+def fp_save(config_id: int, res: dict[str, Any]) -> int:
+    with _lock:
+        c = conn()
+        cur = c.execute(
+            "INSERT INTO fp_tests(config_id,account_email,model,decision,prediction,probability,detail,duration_ms,created_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
+            (config_id, res.get("account", ""), res.get("model", ""), res.get("decision", ""),
+             res.get("prediction", ""), res.get("probability"),
+             json.dumps({"ranking": res.get("ranking") or [], "samples": res.get("samples") or [],
+                         "family_prediction": res.get("family_prediction", "")}, ensure_ascii=False),
+             int(res.get("duration_ms") or 0), now()),
+        )
+        c.commit()
+        return int(cur.lastrowid)
+
+
+def fp_latest(config_id: int) -> Optional[dict[str, Any]]:
+    row = conn().execute(
+        "SELECT * FROM fp_tests WHERE config_id=? ORDER BY id DESC LIMIT 1", (config_id,)).fetchone()
+    if not row:
+        return None
+    out = dict(row)
+    try:
+        detail = json.loads(out.pop("detail") or "{}")
+    except ValueError:
+        detail = {}
+    out["ranking"] = detail.get("ranking") or []
+    out["samples"] = detail.get("samples") or []
+    out["family_prediction"] = detail.get("family_prediction", "")
+    return out
+
+
+def fp_history(config_id: int, limit: int = 30) -> list[dict[str, Any]]:
+    rows = conn().execute(
+        "SELECT id,account_email,model,decision,prediction,probability,duration_ms,created_at FROM fp_tests"
         " WHERE config_id=? ORDER BY id DESC LIMIT ?", (config_id, limit)).fetchall()
     return [dict(r) for r in rows]
 

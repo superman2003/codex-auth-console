@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 import db
 from codex_client import AuthError, CodexAuthClient, refresh_tokens
 from manager import JobManager, totp_now
-from proxy_chain import ProxyLease, clear_detect_cache, detect_local_proxies, parse_proxy, resolve_account_spec
+from proxy_chain import ProxyLease, clear_detect_cache, detect_local_proxies, get_local_proxy, parse_proxy, resolve_account_spec
 import team as team_mod
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -670,9 +671,8 @@ def api_team_iq_test(cid: int):
     except (team_mod.TeamError, RuntimeError) as exc:
         return err(400, str(exc))
     try:
-        proxy_url = api.session.proxies.get("http") if api.session.proxies else ""
-        if not proxy_url:
-            return err(400, "内部错误：团队 API 未携带代理")
+        lp = get_local_proxy()
+        proxy_url = lp.url() if lp else ""  # 走本地代理；无本地代理则直连
         want_email = ((request.get_json(silent=True) or {}).get("email") or "").strip().lower()
         try:
             if want_email:
@@ -721,6 +721,234 @@ def api_team_iq_latest(cid: int):
     if not db.team_get_config(cid):
         return err(404, "配置不存在")
     return jsonify({"latest": db.iq_latest(cid), "history": db.iq_history(cid)})
+
+
+@app.post("/api/team/<int:cid>/fp-test")
+def api_team_fp_test(cid: int):
+    """模型指纹测试（Dubias 数字分布）：抽成员号采样 3 题，lmfpd 离线评分出排名。"""
+    import fptest as fp_mod
+    import iqtest as iq_mod
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    try:
+        api = team_mod.build_api(cfg)
+    except (team_mod.TeamError, RuntimeError) as exc:
+        return err(400, str(exc))
+    try:
+        lp = get_local_proxy()
+        proxy_url = lp.url() if lp else ""  # 走本地代理；无本地代理则直连
+        want_email = ((request.get_json(silent=True) or {}).get("email") or "").strip().lower()
+        try:
+            if want_email:
+                member_emails = {(u.get("email") or "").lower() for u in api.all_users()}
+                if want_email not in member_emails:
+                    return err(400, f"{want_email} 不是本车成员")
+                acc = next((a for a in db.list_accounts() if a["email"].strip().lower() == want_email and a.get("access_token")), None)
+                if not acc:
+                    return err(400, f"{want_email} 未导入控制台或没有 token")
+            else:
+                acc = iq_mod.pick_random_member_account(cfg, api)
+        except iq_mod.IQError as exc:
+            return err(400, str(exc))
+        try:
+            res = fp_mod.run_fp_test(cfg, acc, proxy_url)
+        except fp_mod.FPError as exc:
+            return err(400, str(exc))
+    finally:
+        team_mod.close_api(api)
+    res["id"] = db.fp_save(cid, res)
+    prob = f" ({res['probability']:.0%})" if res.get("probability") else ""
+    db.team_log(cid, "fp_test", res["account"], f"模型指纹 → {res.get('prediction') or res.get('decision')}{prob} · {res['model']}")
+    return jsonify(res)
+
+
+@app.post("/api/team/<int:cid>/full-check")
+def api_team_full_check(cid: int):
+    """降智全检：同一账号并行跑鹈鹕图 + 数字指纹，一边失败不影响另一边。"""
+    import fptest as fp_mod
+    import iqtest as iq_mod
+    from concurrent.futures import ThreadPoolExecutor
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    try:
+        api = team_mod.build_api(cfg)
+    except (team_mod.TeamError, RuntimeError) as exc:
+        return err(400, str(exc))
+    try:
+        lp = get_local_proxy()
+        proxy_url = lp.url() if lp else ""  # 走本地代理；无本地代理则直连
+        want_email = ((request.get_json(silent=True) or {}).get("email") or "").strip().lower()
+        try:
+            if want_email:
+                member_emails = {(u.get("email") or "").lower() for u in api.all_users()}
+                if want_email not in member_emails:
+                    return err(400, f"{want_email} 不是本车成员")
+                acc = next((a for a in db.list_accounts() if a["email"].strip().lower() == want_email and a.get("access_token")), None)
+                if not acc:
+                    return err(400, f"{want_email} 未导入控制台或没有 token")
+            else:
+                acc = iq_mod.pick_random_member_account(cfg, api)
+        except iq_mod.IQError as exc:
+            return err(400, str(exc))
+
+        def run_iq():
+            try:
+                return {"ok": True, "res": iq_mod.run_iq_test(cfg, acc, proxy_url)}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)[:300]}
+
+        def run_fp():
+            try:
+                return {"ok": True, "res": fp_mod.run_fp_test(cfg, acc, proxy_url)}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)[:300]}
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fut_iq = ex.submit(run_iq)
+            fut_fp = ex.submit(run_fp)
+            iq_r, fp_r = fut_iq.result(), fut_fp.result()
+    finally:
+        team_mod.close_api(api)
+
+    out: dict[str, Any] = {"account": acc["email"]}
+    if iq_r["ok"]:
+        res = iq_r["res"]
+        res["id"] = db.iq_save(cid, res)
+        db.team_log(cid, "iq_test", res["account"], f"本车智商 {res['score']} 分 ({res['grade']}) · {res['model']}")
+        out["iq"] = res
+    else:
+        out["iq_error"] = iq_r["error"]
+    if fp_r["ok"]:
+        res = fp_r["res"]
+        res["id"] = db.fp_save(cid, res)
+        prob = f" ({res['probability']:.0%})" if res.get("probability") else ""
+        db.team_log(cid, "fp_test", res["account"], f"模型指纹 → {res.get('prediction') or res.get('decision')}{prob} · {res['model']}")
+        out["fp"] = res
+    else:
+        out["fp_error"] = fp_r["error"]
+    if "iq" not in out and "fp" not in out:
+        return err(400, "两项测试都失败: " + (out.get("iq_error") or ""))
+    return jsonify(out)
+
+
+_BATCH: dict[int, dict[str, Any]] = {}
+_batch_lock = threading.Lock()
+
+
+def _batch_worker(cid: int, cfg: dict[str, Any], accs: list[dict[str, Any]], proxy_url: str, state: dict[str, Any]) -> None:
+    import fptest as fp_mod
+    import iqtest as iq_mod
+    from concurrent.futures import ThreadPoolExecutor
+
+    def check_one(acc):
+        def run_iq():
+            try:
+                return {"ok": True, "res": iq_mod.run_iq_test(cfg, acc, proxy_url)}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)[:300]}
+
+        def run_fp():
+            try:
+                return {"ok": True, "res": fp_mod.run_fp_test(cfg, acc, proxy_url)}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)[:300]}
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fut_iq = ex.submit(run_iq)
+            fut_fp = ex.submit(run_fp)
+            iq_r, fp_r = fut_iq.result(), fut_fp.result()
+
+        if iq_r["ok"]:
+            res = iq_r["res"]
+            res["id"] = db.iq_save(cid, res)
+            db.team_log(cid, "iq_test", res["account"], f"本车智商 {res['score']} 分 ({res['grade']}) · {res['model']}")
+        else:
+            db.team_log(cid, "iq_test", acc["email"], "鹈鹕测试失败: " + iq_r["error"][:80])
+        if fp_r["ok"]:
+            res = fp_r["res"]
+            res["id"] = db.fp_save(cid, res)
+            prob = f" ({res['probability']:.0%})" if res.get("probability") else ""
+            db.team_log(cid, "fp_test", res["account"], f"模型指纹 → {res.get('prediction') or res.get('decision')}{prob} · {res['model']}")
+        else:
+            db.team_log(cid, "fp_test", acc["email"], "指纹测试失败: " + fp_r["error"][:80])
+        with _batch_lock:
+            state["done"] = state.get("done", 0) + 1
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(accs)) as ex:
+            list(ex.map(check_one, accs))
+    finally:
+        with _batch_lock:
+            state["running"] = False
+        db.team_log(cid, "batch_check", "", f"全车批量检测结束 {state.get('done', 0)}/{len(accs)} 号")
+
+
+@app.post("/api/team/<int:cid>/full-check-all")
+def api_team_full_check_all(cid: int):
+    """全车批量检测（异步）：立即返回，前端轮询 batch-status 逐号看结果。"""
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    with _batch_lock:
+        old = _BATCH.get(cid)
+        if old and old.get("running"):
+            return jsonify({"started": True, "since": old["since"], "accounts": old["accounts"], "already": True})
+    try:
+        api = team_mod.build_api(cfg)
+    except (team_mod.TeamError, RuntimeError) as exc:
+        return err(400, str(exc))
+    try:
+        member_emails = {(u.get("email") or "").lower() for u in api.all_users()}
+        accs = [a for a in db.list_accounts()
+                if a["email"].strip().lower() in member_emails and a.get("access_token")]
+        if not accs:
+            return err(400, "本车成员里没有已导入且有 token 的账号")
+    finally:
+        team_mod.close_api(api)
+
+    lp = get_local_proxy()
+    proxy_url = lp.url() if lp else ""
+    since = int(time.time()) - 2
+    state: dict[str, Any] = {"running": True, "since": since, "total": len(accs),
+                             "accounts": [a["email"] for a in accs], "done": 0}
+    with _batch_lock:
+        _BATCH[cid] = state
+    threading.Thread(target=_batch_worker, args=(cid, cfg, accs, proxy_url, state), daemon=True).start()
+    db.team_log(cid, "batch_check", "", f"全车批量检测启动，共 {len(accs)} 号")
+    return jsonify({"started": True, "since": since, "accounts": state["accounts"]})
+
+
+@app.get("/api/team/<int:cid>/batch-latest")
+def api_team_batch_latest(cid: int):
+    """每号最新一条鹈鹕/指纹结果（按账号去重），供常驻结果表展示。"""
+    if not db.team_get_config(cid):
+        return err(404, "配置不存在")
+    return jsonify({"iq": db.iq_since(cid, 0), "fp": db.fp_since(cid, 0)})
+
+
+@app.get("/api/team/<int:cid>/batch-status")
+def api_team_batch_status(cid: int):
+    if not db.team_get_config(cid):
+        return err(404, "配置不存在")
+    since = int(request.args.get("since") or 0)
+    with _batch_lock:
+        state = dict(_BATCH.get(cid) or {})
+    return jsonify({
+        "running": bool(state.get("running")),
+        "since": since or state.get("since") or 0,
+        "accounts": state.get("accounts") or [],
+        "iq": db.iq_since(cid, since),
+        "fp": db.fp_since(cid, since),
+    })
+
+
+@app.get("/api/team/<int:cid>/fp-latest")
+def api_team_fp_latest(cid: int):
+    if not db.team_get_config(cid):
+        return err(404, "配置不存在")
+    return jsonify({"latest": db.fp_latest(cid), "history": db.fp_history(cid)})
 
 
 @app.get("/api/team/<int:cid>/seats")
