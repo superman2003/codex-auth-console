@@ -576,7 +576,7 @@ def api_team_import():
         "token_override": fields["token_override"], "token_exp": fields["token_exp"],
         "cookie": fields["cookie"], "workspace_id": fields["workspace_id"],
         "role": (b.get("role") or "standard-user"), "seat_type": (b.get("seat_type") or "prolite"),
-        "seat_ttl_seconds": int(b.get("seat_ttl_seconds") or 86400),
+        "seat_ttl_seconds": int(b.get("seat_ttl_seconds") or 18000),
         "auto_refill": b.get("auto_refill", True), "seat_limit": int(b.get("seat_limit") or 1),
         "ttl_from_accept": b.get("ttl_from_accept", True), "enabled": True,
     }

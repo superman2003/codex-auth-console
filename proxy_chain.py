@@ -361,6 +361,27 @@ def rotate_session_id(spec: ProxySpec) -> ProxySpec:
     return ProxySpec(spec.scheme, spec.host, spec.port, new_user, spec.password)
 
 
+# 死出口黑名单：sid 级记忆，避免每次租约都浪费一次死探测（进程级，重启后一次探测重建）
+_dead_exits: dict[str, float] = {}
+_dead_lock = threading.Lock()
+_DEAD_TTL = 6 * 3600  # 出口可能恢复，黑名单 6 小时过期
+
+
+def _exit_key(spec: ProxySpec) -> str:
+    return f"{spec.host}:{spec.port}:{spec.username}"
+
+
+def _mark_dead(spec: ProxySpec) -> None:
+    with _dead_lock:
+        _dead_exits[_exit_key(spec)] = time.time()
+
+
+def _is_dead(spec: ProxySpec) -> bool:
+    with _dead_lock:
+        ts = _dead_exits.get(_exit_key(spec), 0)
+    return bool(ts) and (time.time() - ts) < _DEAD_TTL
+
+
 # --------------------------------------------------------------------------
 # 本地中转服务
 # --------------------------------------------------------------------------
@@ -464,11 +485,12 @@ class ProxyLease:
     """
 
     def __init__(self, spec: str, rotate_sid: bool = False, local_proxy: Optional[ProxySpec] = None,
-                 connect_timeout: float = 15.0, strict: bool = False):
+                 connect_timeout: float = 15.0, strict: bool = False, probe: bool = True):
         self.raw = (spec or "").strip()
         self.rotate_sid = rotate_sid
         self.strict = strict
         self.connect_timeout = connect_timeout
+        self.probe = probe
         self._explicit_local = local_proxy
         self.relay: Optional[ChainedRelayServer] = None
         self.url: Optional[str] = None
@@ -508,6 +530,8 @@ class ProxyLease:
             return None
         if self.rotate_sid:
             upstream = rotate_session_id(upstream)
+        elif _SID_RE.search(upstream.username or "") and _is_dead(upstream):
+            upstream = rotate_session_id(upstream)  # 已知死出口，直接换新 sid
         self.upstream = upstream
 
         # 上游是本地代理本身（127.0.0.1 且无认证）→ 直接使用
@@ -523,8 +547,42 @@ class ProxyLease:
 
         self.relay = ChainedRelayServer(upstream, local, connect_timeout=self.connect_timeout).start()
         self.url = self.relay.url
+
+        # 出口健康探测：住宅代理按 sid 分配出口，部分出口是死的（TLS 中途断流）。
+        # 派生 sid 每账号固定 —— 不探测就会把账号永久钉在死出口上。探测失败则轮换
+        # sid 重试（中继按连接读取 upstream，换底后新连接即走新出口，租约 URL 不变）。
+        if self.probe:
+            probes = {"http": self.url, "https": self.url}
+            last_exc: Optional[Exception] = None
+            healthy = False
+            for attempt in range(3):
+                try:
+                    sess = requests.Session()
+                    sess.trust_env = False
+                    sess.get("https://auth.openai.com/.well-known/openid-configuration",
+                             proxies=probes, timeout=8)
+                    healthy = True
+                    break
+                except Exception as exc:  # noqa: BLE001 —— 网络族错误都视为死出口
+                    last_exc = exc
+                    _mark_dead(self.relay.upstream)
+                    rotated = rotate_session_id(self.relay.upstream)
+                    if rotated.username == self.relay.upstream.username:
+                        break  # 无 sid 可换（静态代理），再试也是同样结果
+                    self.relay.upstream = rotated
+                    self.upstream = rotated
+            if not healthy:
+                self.relay.stop()
+                self.relay = None
+                self.url = None
+                raise RuntimeError(f"代理出口不可用（已尝试轮换 {3} 次）: {str(last_exc)[:160]}")
+
         via = f" via local {local.host}:{local.port}" if local else " (direct)"
-        self.description = f"upstream {upstream.host}:{upstream.port}{via}"
+        sid_note = ""
+        m = _SID_RE.search((self.upstream or upstream).username or "")
+        if m:
+            sid_note = f" sid-{m.group(2)[:8]}"
+        self.description = f"upstream {upstream.host}:{upstream.port}{sid_note}{via}"
         return self.url
 
     def __exit__(self, *exc: Any) -> None:

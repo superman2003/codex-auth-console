@@ -302,9 +302,9 @@ input, textarea, select { caret-color: var(--color-accent); }
         <div class="field" style="flex:1 1 220px"><label>workspace_id（留空=用账号的）</label><input id="t-ws" placeholder="留空自动"></div>
         <div class="field" style="flex:0 0 150px"><label>role</label>
           <select id="t-role"><option value="standard-user">standard-user</option><option value="account-admin">account-admin</option></select></div>
-        <div class="field" style="flex:0 0 150px"><label>席位类型（强制高级）</label>
-          <select id="t-seat" disabled><option value="prolite">prolite（高级席位）</option></select></div>
-        <div class="field" style="flex:0 0 120px"><label>席位有效期(小时)</label><input id="t-ttl" type="number" step="0.1" value="24"></div>
+        <div class="field" style="flex:0 0 150px"><label>席位类型</label>
+          <select id="t-seat"><option value="prolite">prolite（高级）</option><option value="default">default（普通·测试）</option></select></div>
+        <div class="field" style="flex:0 0 120px"><label>席位有效期(小时·从拿到token起算)</label><input id="t-ttl" type="number" step="0.1" value="5"></div>
         <div class="field" style="flex:0 0 110px"><label>轮换席位数量</label><input id="t-limit" type="number" value="8"></div>
         <label class="chk-label"><input type="checkbox" id="t-refill" checked> 自动补位</label>
         <label class="chk-label"><input type="checkbox" id="t-fromaccept" checked> TTL 从接受开始</label>
@@ -759,7 +759,7 @@ function fillTeamForm(cfg) {
   $("#t-ws").value = cfg ? cfg.workspace_id || "" : "";
   $("#t-role").value = cfg ? cfg.role || "standard-user" : "standard-user";
   $("#t-seat").value = cfg ? cfg.seat_type || "prolite" : "prolite";
-  $("#t-ttl").value = cfg ? (cfg.seat_ttl_seconds/3600).toFixed(2) : "24";
+  $("#t-ttl").value = cfg ? (cfg.seat_ttl_seconds/3600).toFixed(2) : "5";
   $("#t-limit").value = cfg ? cfg.seat_limit : 8;
   $("#t-s2group").value = cfg ? (cfg.sub2api_group_id || "") : "";
   $("#t-refill").checked = cfg ? !!cfg.auto_refill : true;
@@ -1110,7 +1110,7 @@ async function loadTeamSeats() {
 
 window.teamScheduleKick = async (email) => {
   const cfg = teamCfgById(currentTeamId) || {};
-  const defH = ((cfg.seat_ttl_seconds || 86400) / 3600).toFixed(2);
+  const defH = ((cfg.seat_ttl_seconds || 18000) / 3600).toFixed(2);
   const v = prompt(`「${email}」多久后踢出（小时）？`, defH);
   if (v === null) return;
   const h = parseFloat(v);

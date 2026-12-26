@@ -89,6 +89,12 @@ python app.py --port 8787
 
 **强制代理（fail-closed）**：全局默认代理存服务端 `settings.default_proxy`（控制台「代理设置 → 设为默认」持久化）。所有对外请求（账号授权、测活、pipeline、母号邀请/踢人、智商测试）都经 `resolve_account_spec` 解析：账号显式 spec → 全局默认（按账号邮箱派生固定 sid，每号稳定独立 IP）→ 都没有则**拒绝执行绝不直连**。`ProxyLease(strict=True)` 下 auto 探测失败或显式 direct 都会抛错。
 
+**TTL 从拿到 token 起算（默认 5 小时）**：pipeline 写入团队 token 的时刻启动席位倒计时（`kick_at = token 时间 + TTL`），调度器不再用接受时间覆盖 pipeline 成功席位的到期时间。买家可用时长以 token 实际到手为准。新配置默认 18000s（5h）。
+
+**代理出口健康探测+自动轮换**：住宅代理按 sid 分配出口，部分出口是死的（TLS 中途断流）。租约建立时自动探测 auth.openai.com 连通性，死出口自动轮换 sid 重试（最多 3 次）；死 sid 进进程级黑名单（6h），后续租约直接预轮换不浪费探测。中继服务器按连接读取 upstream，换底后新连接即走新出口。
+
+**席位类型可配**：每车可选 prolite（高级，默认/生产）或 default（普通·测试用），邀请路径全部读取配置。
+
 **一站式成员粘贴**：Team 控制台「立即邀请」和「轮换队列」输入框都支持 `email----密码----2FA密钥` 格式（与账号授权页批量导入同格式，可混排纯邮箱）。粘贴后自动解析：凭证行写入/更新账号库（pipeline 自动登录要用），邮箱部分用于邀请/入队。密码本身含 `----` 也能正确解析（首段=邮箱、末段=2FA、中间全部=密码）。完整自动链：粘贴 → 邀请 → 子号登录接受 → 团队空间重登出 token → 推送 sub2api 分组，全程无需人工。
 
 **sub2api 自动推送**：「账号授权 → sub2api 推送」填地址+管理员key（`x-api-key` 认证，走 {code,message,data} 信封）。每车配置选分组（下拉自动拉取分组列表）。触发点：pipeline 完成、401 测活复活（refresh 或完整重授权）后自动 `POST /api/v1/admin/accounts/import/codex-session`（`update_existing=true`，重复推送是更新不是新增），也可 `POST /api/team/{cid}/sub2api-push` 手动批量推本车全部成员。推送记录进 Team 日志。推送走直连（目标是自有服务器，不经动态代理）。

@@ -494,7 +494,7 @@ class TeamScheduler:
     def _tick_with(self, cfg: dict[str, Any], api: TeamAPI) -> None:
         cfg_id = cfg["id"]
         now = int(time.time())
-        ttl = int(cfg.get("seat_ttl_seconds") or 86400)
+        ttl = int(cfg.get("seat_ttl_seconds") or 18000)
         seats = db.team_list_seats(cfg_id)
         try:
             users = api.all_users()
@@ -517,13 +517,16 @@ class TeamScheduler:
             if u:
                 fields: dict[str, Any] = {"user_id": u.get("id", ""), "status": "active"}
                 accepted = _parse_iso_ts(u.get("created_time") or "")
+                # pipeline 成功的席位：kick_at 由 pipeline 按「拿到 token 时间 + TTL」写入，
+                # 调度器不得再用接受时间覆盖（token 到手才是买家可用时长起点）
+                token_timed = seat.get("pipeline_status") == "success"
                 if not seat["accepted_at"]:
                     fields["accepted_at"] = accepted or now
-                    if cfg.get("ttl_from_accept") and ttl > 0:
+                    if cfg.get("ttl_from_accept") and ttl > 0 and not token_timed:
                         base = accepted or now
                         # 接受时间早于现在时，保留已消耗的 TTL
                         fields["kick_at"] = base + ttl
-                elif cfg.get("ttl_from_accept") and ttl > 0:
+                elif cfg.get("ttl_from_accept") and ttl > 0 and not token_timed:
                     base = seat["accepted_at"] or accepted or now
                     want = base + ttl
                     if seat["kick_at"] != want and abs(want - seat["kick_at"]) > 5:
@@ -560,9 +563,9 @@ class TeamScheduler:
             if seat["schedule_invite_at"] == 0 and seat["source"] == "rotation" and cfg.get("seat_limit") and active_n >= int(cfg["seat_limit"]):
                 continue
             try:
-                # 高级席位硬约束：本系统只发 prolite（Premium）邀请，不发普通席位
+                # 席位类型取自配置（默认 prolite 高级席位，可切 default 用于测试）
                 res = api.invite([seat["email"]], role=cfg.get("role") or "standard-user",
-                                 seat_type="prolite", resend_emails=True)
+                                 seat_type=(cfg.get("seat_type") or "prolite"), resend_emails=True)
             except TeamError as exc:
                 msg = str(exc)
                 low = msg.lower()
@@ -632,7 +635,7 @@ class TeamScheduler:
                     continue
                 try:
                     res = api.invite([seat["email"]], role=cfg.get("role") or "standard-user",
-                                     seat_type="prolite", resend_emails=True)
+                                     seat_type=(cfg.get("seat_type") or "prolite"), resend_emails=True)
                 except TeamError as exc:
                     msg = str(exc)
                     if any(k in msg.lower() for k in ("premium", "prolite", "capacity", "seat")):
@@ -827,7 +830,7 @@ def team_invite_now(cfg: dict[str, Any], emails: list[str], ttl_seconds: Optiona
     api = build_api(cfg)
     ttl = int(ttl_seconds if ttl_seconds is not None else (cfg.get("seat_ttl_seconds") or 0))
     res = api.invite(emails, role=cfg.get("role") or "standard-user",
-                     seat_type="prolite", resend_emails=True)
+                     seat_type=(cfg.get("seat_type") or "prolite"), resend_emails=True)
     now = int(time.time())
     invites = {i.get("email_address", "").lower(): i for i in (res.get("account_invites") or [])}
     already = {e.lower() for e in (res.get("already_member_emails") or [])}

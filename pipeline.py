@@ -127,6 +127,15 @@ def run_pipeline(cfg: dict[str, Any], email: str) -> dict[str, Any]:
         log(f"[4/4] {msg}")
         _update_seat(cfg_id, email, "success" if in_team else "failed", msg)
         if in_team:
+            # TTL 从拿到 token 起算：买家可用时长以 token 到手为准
+            ttl = int(cfg.get("seat_ttl_seconds") or 0)
+            if ttl > 0:
+                seat = db.team_find_seat(cfg_id, email)
+                if seat:
+                    kick = int(time.time()) + ttl
+                    db.team_update_seat(seat["id"], kick_at=kick)
+                    log(f"[4/4] 席位计时启动：{ttl/3600:.1f} 小时后到期")
+        if in_team:
             try:
                 import sub2api
                 if sub2api.push_account(email, reason="pipeline 完成"):
