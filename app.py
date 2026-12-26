@@ -703,16 +703,19 @@ def api_team_invite(cid: int):
     if not cfg:
         return err(404, "配置不存在")
     b = request.get_json(silent=True) or {}
-    emails = [e.strip() for e in (b.get("emails") or []) if str(e).strip()]
-    if not emails:
+    raw = [e.strip() for e in (b.get("emails") or []) if str(e).strip()]
+    if not raw:
         return err(400, "缺少邮箱")
+    emails, imp = team_mod.parse_member_lines(raw)  # email----password----2FA 自动入库
+    if not emails:
+        return err(400, "没有有效邮箱")
     ttl = b.get("ttl_seconds")
     try:
         res = team_mod.team_invite_now(cfg, emails, ttl_seconds=int(ttl) if ttl is not None else None,
                                        source=(b.get("source") or "manual"))
     except team_mod.TeamError as exc:
         return err(400, str(exc))
-    return jsonify({"ok": True, "result": res})
+    return jsonify({"ok": True, "result": res, "credentials": imp})
 
 
 @app.post("/api/team/<int:cid>/remove")
@@ -764,9 +767,12 @@ def api_team_queue(cid: int):
     if not cfg:
         return err(404, "配置不存在")
     b = request.get_json(silent=True) or {}
-    emails = [e.strip().lower() for e in (b.get("emails") or []) if str(e).strip()]
-    if not emails:
+    raw = [e.strip() for e in (b.get("emails") or []) if str(e).strip()]
+    if not raw:
         return err(400, "缺少邮箱")
+    emails, imp = team_mod.parse_member_lines(raw)  # 支持 email----password----2FA 自动入库
+    if not emails:
+        return err(400, "没有有效邮箱")
     now_ts = db.now()
     delay = int(b.get("invite_in_seconds") or 0)
     ttl = b.get("ttl_seconds")
@@ -785,8 +791,8 @@ def api_team_queue(cid: int):
             out.append(db.team_get_seat(sid))
         else:
             out.append(seat)
-    db.team_log(cid, "queue", "", f"加入轮换队列 {len(emails)} 个邮箱")
-    return jsonify({"ok": True, "seats": out})
+    db.team_log(cid, "queue", "", f"加入轮换队列 {len(emails)} 个邮箱（凭证入库 {imp['imported']} 新/{imp['updated']} 更新）")
+    return jsonify({"ok": True, "seats": out, "credentials": imp})
 
 
 @app.delete("/api/team/<int:cid>/seats/<int:sid>")

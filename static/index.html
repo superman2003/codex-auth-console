@@ -326,7 +326,7 @@ input, textarea, select { caret-color: var(--color-accent); }
     <div class="blk">
       <div class="blkhead"><h2>成员 / 邀请</h2></div>
       <div class="row" style="margin-bottom:10px">
-        <div class="field" style="flex:1 1 420px"><label>邀请邮箱（每行一个）</label><textarea id="team-invite-emails" style="min-height:70px" placeholder="a@example.com&#10;b@example.com"></textarea></div>
+        <div class="field" style="flex:1 1 420px"><label>成员（每行一个，支持带凭证）</label><textarea id="team-invite-emails" style="min-height:90px" placeholder="email----密码----2FA密钥&#10;a@example.com----pass123----ABCD1234&#10;也可只填邮箱（但自动授权需要凭证）"></textarea></div>
         <div class="field" style="flex:0 0 160px"><label>TTL(小时，留空=配置值)</label><input id="team-invite-ttl" type="number" step="0.1"></div>
         <button class="btn" id="team-invite-btn" type="button">立即邀请</button>
       </div>
@@ -340,7 +340,7 @@ input, textarea, select { caret-color: var(--color-accent); }
       <div class="toolbar"><h2>席位轮换队列</h2><span class="spacer"></span>
         <button class="btn ghost sm" id="team-queue-help" type="button">说明</button></div>
       <div class="row" style="margin-bottom:10px">
-        <div class="field" style="flex:1 1 420px"><label>加入轮换队列（每行一个邮箱）</label><textarea id="team-queue-emails" style="min-height:70px" placeholder="每踢掉一个，就自动邀请队列里的下一个"></textarea></div>
+        <div class="field" style="flex:1 1 420px"><label>加入轮换队列（每行一个，支持 email----密码----2FA）</label><textarea id="team-queue-emails" style="min-height:90px" placeholder="email----密码----2FA密钥&#10;凭证自动入库；每踢掉一个，自动邀请队列里下一个"></textarea></div>
         <div class="field" style="flex:0 0 160px"><label>延迟邀请(秒，可选)</label><input id="team-queue-delay" type="number" placeholder="0"></div>
         <button class="btn" id="team-queue-btn" type="button">加入队列</button>
       </div>
@@ -1155,7 +1155,9 @@ $("#team-invite-btn").onclick = async () => {
   try {
     const r = await api(`/api/team/${currentTeamId}/invite`, { method: "POST", body: JSON.stringify(body) });
     const res = r.result || {};
-    toast(`邀请完成: 新增 ${(res.account_invites||[]).length}，已是成员 ${(res.already_member_emails||[]).length}，失败 ${(res.errored_emails||[]).length}`, 4000);
+    const cr = r.credentials || {};
+    const crTxt = (cr.imported || cr.updated) ? `，凭证入库 ${cr.imported||0} 新/${cr.updated||0} 更新` : "";
+    toast(`邀请完成: 新增 ${(res.account_invites||[]).length}，已是成员 ${(res.already_member_emails||[]).length}，失败 ${(res.errored_emails||[]).length}${crTxt}`, 4500);
     $("#team-invite-emails").value = "";
     await loadTeamSnapshot(); await loadTeamSeats(); await loadTeamLogs();
   } catch (e) { toast("邀请失败: " + e.message, 5000); }

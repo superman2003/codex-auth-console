@@ -773,6 +773,55 @@ scheduler = TeamScheduler()
 # --------------------------------------------------------------------------
 # 对外操作（Web API 调用）
 # --------------------------------------------------------------------------
+
+def parse_member_lines(raw_lines: list[str]) -> tuple[list[str], dict[str, int]]:
+    """解析粘贴的成员行，支持两种格式混排：
+      - 纯邮箱：a@example.com
+      - 带凭证：email----password----2FA（密码本身含 ---- 也能正确解析：首段=邮箱，末段=2FA，中间全部=密码）
+    带凭证的行自动写入/更新账号库（pipeline 自动登录要用），返回 (纯邮箱列表, 统计)。
+    """
+    emails: list[str] = []
+    stats = {"imported": 0, "updated": 0, "plain": 0, "bad": 0}
+    seen: set[str] = set()
+    for raw in raw_lines:
+        line = str(raw).strip()
+        if not line:
+            continue
+        parts = [p.strip() for p in line.split("----")]
+        email = parts[0].lower()
+        password = ""
+        totp = ""
+        if len(parts) >= 3:
+            password = "----".join(parts[1:-1]).strip()
+            totp = parts[-1].replace(" ", "").strip()
+        elif len(parts) == 2:
+            password = parts[1]
+        if "@" not in email:
+            stats["bad"] += 1
+            continue
+        # 同一批里重复出现的邮箱：只邀请一次，但凭证行仍然照常入库/更新（后写的覆盖先写的）
+        if email not in seen:
+            seen.add(email)
+            emails.append(email)
+        if not password and not totp:
+            stats["plain"] += 1
+            continue
+        existing = db.find_account_by_email(email)
+        if existing:
+            fields: dict[str, Any] = {}
+            if password:
+                fields["password"] = password
+            if totp:
+                fields["totp_secret"] = totp
+            if fields:
+                db.update_account(int(existing["id"]), **fields)
+                stats["updated"] += 1
+        else:
+            db.add_account({"email": email, "password": password, "totp_secret": totp, "proxy": "auto"})
+            stats["imported"] += 1
+    return emails, stats
+
+
 def team_invite_now(cfg: dict[str, Any], emails: list[str], ttl_seconds: Optional[int] = None,
                     source: str = "manual") -> dict[str, Any]:
     api = build_api(cfg)
