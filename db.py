@@ -473,7 +473,7 @@ def team_log(config_id: int, action: str, email: str, message: str) -> None:
         c.commit()
 
 
-def team_logs(config_id: int, limit: int = 200) -> list[dict[str, Any]]:
+def team_logs(config_id: int, limit: int = 500) -> list[dict[str, Any]]:
     c = conn()
     return [dict(r) for r in c.execute(
         "SELECT * FROM team_logs WHERE config_id=? ORDER BY id DESC LIMIT ?", (config_id, limit)).fetchall()]

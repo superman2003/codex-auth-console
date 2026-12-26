@@ -762,7 +762,7 @@ def api_team_run(cid: int):
 def api_team_logs(cid: int):
     if not db.team_get_config(cid):
         return err(404, "配置不存在")
-    return jsonify(db.team_logs(cid, int(request.args.get("limit", 200))))
+    return jsonify(db.team_logs(cid, int(request.args.get("limit", 500))))
 
 
 @app.delete("/api/team/<int:cid>/logs")
