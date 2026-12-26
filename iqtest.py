@@ -1,9 +1,10 @@
-"""本车智商测试：随机抽一个成员号，跑一组确定性题目，出量化分数。
+"""本车智商测试：抽一个成员号，让模型现场画「鹈鹕骑自行车」SVG。
 
-设计对齐 llmtap / llm-downgrade-check 的思路：
-  * 固定题库 + 确定答案 + 正则/精确判分（不需要裁判模型）
-  * 推理强度固定，分数跨车/跨时间可比
-  * 只读操作：纯答题，不改动任何账号状态
+设计思路：
+  * 固定提示词（要求高细节），输出复杂度跨车/跨时间可比
+  * 分数全部来自 SVG 机械结构统计（元素数/轮子/路径/颜色），不需要裁判模型
+  * 图本身是最终证据：肉眼一眼定真伪，分数只是参考
+  * 只读操作：纯生成，不改动任何账号状态
 
 调用链：POST /backend-api/codex/responses（Codex CLI 身份头 + 账号 token，走代理）。
 """
@@ -31,71 +32,6 @@ INSTRUCTIONS = "You are Codex, a coding assistant. Answer the user's question di
 
 class IQError(Exception):
     pass
-
-
-# --------------------------------------------------------------------------
-# 题库：全部确定性答案，正则判分，权重合计 100
-# --------------------------------------------------------------------------
-_FILLER = " ".join(
-    ["the", "quick", "brown", "fox", "jumps", "over", "the", "lazy", "dog", "near",
-     "the", "river", "bank", "every", "morning", "without", "any", "particular", "hurry", "or"]
-) * 40
-
-QUESTIONS: list[dict[str, Any]] = [
-    {
-        "id": "instruct",
-        "name": "指令遵循",
-        "weight": 10,
-        "prompt": 'Reply with exactly the single word "ORANGE" and nothing else.',
-        "check": re.compile(r"^\s*ORANGE\s*$", re.I),
-    },
-    {
-        "id": "bat-ball",
-        "name": "球棒陷阱",
-        "weight": 15,
-        "prompt": ("A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. "
-                   "How many cents does the ball cost? Reply with only the number."),
-        "check": re.compile(r"^\s*0?5\s*$"),
-    },
-    {
-        "id": "mult",
-        "name": "乘法",
-        "weight": 15,
-        "prompt": "What is 238 × 47? Reply with only the number.",
-        "check": re.compile(r"^\s*11,?186\s*$"),
-    },
-    {
-        "id": "base64",
-        "name": "Base64 解码",
-        "weight": 15,
-        "prompt": "Decode this Base64 string and reply with only the decoded text: SGVsbG8gV29ybGQh",
-        "check": re.compile(r"Hello\s+World!"),
-    },
-    {
-        "id": "needle",
-        "name": "大海捞针",
-        "weight": 15,
-        "prompt": ("Read the text and reply with only the 4-digit secret code hidden in it.\n\n"
-                   + _FILLER[:600] + " The secret code is 7394. " + _FILLER[:600]),
-        "check": re.compile(r"7394"),
-    },
-    {
-        "id": "dedup",
-        "name": "集合去重",
-        "weight": 10,
-        "prompt": "How many distinct values are in the list [4, 4, 7, 7, 7, 2, 9]? Reply with only the number.",
-        "check": re.compile(r"^\s*4\s*$"),
-    },
-    {
-        "id": "logic",
-        "name": "逻辑排序",
-        "weight": 20,
-        "prompt": ("Three friends - Amy, Ben, and Cara - finished a race in different positions (1st, 2nd, 3rd). "
-                   "Amy finished ahead of Ben. Cara finished behind Ben. "
-                   "Who finished 2nd? Reply with only the name."),
-        "check": re.compile(r"\bBen\b", re.I),
-    },
-]
 
 
 # --------------------------------------------------------------------------
@@ -211,22 +147,45 @@ def extract_svg(text: str) -> str:
 
 
 def svg_stats(svg: str) -> dict[str, Any]:
-    """机械统计（参考值，不是判分）：是否合法 XML、元素数、圆形数（轮子）、是否有路径细节。"""
+    """机械统计：是否合法 XML、元素数、轮子数（圆+椭圆）、路径细节、颜色丰富度。"""
+    empty = {"valid": False, "elements": 0, "wheels": 0, "circles": 0, "paths": 0, "colors": 0}
     if not svg:
-        return {"valid": False, "elements": 0, "circles": 0, "paths": 0}
+        return empty
     import xml.etree.ElementTree as ET
     try:
         root = ET.fromstring(svg)
         elements = len(list(root.iter()))
         circles = len(re.findall(r"<circle[\s>]", svg, re.I))
+        ellipses = len(re.findall(r"<ellipse[\s>]", svg, re.I))
         paths = len(re.findall(r"<path[\s>]", svg, re.I))
-        return {"valid": True, "elements": elements, "circles": circles, "paths": paths}
+        colors = len(set(re.findall(r"(?:fill|stroke)[=:\"\s]+(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20})", svg)))
+        return {"valid": True, "elements": elements, "wheels": circles + ellipses,
+                "circles": circles, "paths": paths, "colors": colors}
     except ET.ParseError:
-        return {"valid": False, "elements": 0, "circles": 0, "paths": 0}
+        return empty
+
+
+def score_pelican(stats: dict[str, Any]) -> dict[str, Any]:
+    """从 SVG 机械统计出量化分（0-100）。固定高细节提示词下，复杂度跨时间可比。
+
+    构成：合法 XML 20 + 元素复杂度 50（100 元素饱和）+ 双轮 10 + 路径细节 10（8 条饱和）+ 颜色 10（5 色饱和）
+    """
+    if not stats.get("valid"):
+        return {"score": 5 if stats.get("elements") else 0, "grade": "downgraded",
+                "breakdown": {"xml": 0, "elements": 0, "wheels": 0, "paths": 0, "colors": 0}}
+    xml = 20
+    elem = round(50 * min(stats["elements"], 100) / 100)
+    wheels = 10 if stats.get("wheels", 0) >= 2 else (5 if stats.get("wheels") == 1 else 0)
+    paths = round(10 * min(stats.get("paths", 0), 8) / 8)
+    colors = round(10 * min(stats.get("colors", 0), 5) / 5)
+    score = xml + elem + wheels + paths + colors
+    grade = "pass" if score >= 75 else ("suspect" if score >= 45 else "downgraded")
+    return {"score": score, "grade": grade,
+            "breakdown": {"xml": xml, "elements": elem, "wheels": wheels, "paths": paths, "colors": colors}}
 
 
 def draw_pelican(sess: requests.Session, token: str, workspace_id: str, model: str) -> dict[str, Any]:
-    """让模型现场画「鹈鹕骑自行车」SVG。不计分 —— 肉眼验收才是最准的判分。"""
+    """让模型现场画「鹈鹕骑自行车」SVG —— 本测试的唯一考题。"""
     r = _ask(token, workspace_id, model, PELICAN_PROMPT, sess, timeout=180.0)
     svg = extract_svg(r.get("text") or "")
     out = {"svg": svg[:60000], "latency_ms": r["latency_ms"], "error": r.get("error") or ""}
@@ -254,28 +213,19 @@ def run_iq_test(cfg: dict[str, Any], account: dict[str, Any], proxy_url: str,
         raise IQError("无法获取可用模型列表")
     log(f"抽中账号 {account['email']}，模型 {model}")
 
-    def do(q: dict[str, Any]) -> dict[str, Any]:
-        r = _ask(account["access_token"], ws, model, q["prompt"], sess)
-        ok = bool(not r["error"] and q["check"].search(r["text"] or ""))
-        return {"id": q["id"], "name": q["name"], "weight": q["weight"],
-                "ok": ok, "answer": (r["text"] or "")[:120],
-                "latency_ms": r["latency_ms"], "error": r["error"]}
-
     t0 = time.time()
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        items = list(ex.map(do, QUESTIONS))
-    total_w = sum(q["weight"] for q in QUESTIONS)
-    score = round(100 * sum(i["weight"] for i in items if i["ok"]) / total_w)
-    grade = "pass" if score >= 85 else ("suspect" if score >= 60 else "downgraded")
-
-    # 鹈鹕骑自行车 SVG：不参与评分（像不像只有肉眼能判），作为直观附图 + 机械统计
     pelican = draw_pelican(sess, account["access_token"], ws, model)
     log(f"鹈鹕 SVG：{'生成成功' if pelican.get('svg') else '失败'} ({pelican.get('latency_ms', 0)//1000}s)")
 
+    sc = score_pelican(pelican.get("stats") or {})
+    pelican["score_breakdown"] = sc["breakdown"]
+    if pelican.get("error") and not pelican.get("svg"):
+        raise IQError("鹈鹕生成失败: " + pelican["error"])
+
     return {
-        "score": score, "grade": grade,
+        "score": sc["score"], "grade": sc["grade"],
         "account": account["email"], "account_id": account["id"],
-        "model": model, "items": items, "pelican": pelican,
+        "model": model, "items": [], "pelican": pelican,
         "duration_ms": int((time.time() - t0) * 1000),
         "tested_at": int(time.time()),
     }

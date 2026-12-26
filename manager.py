@@ -151,8 +151,8 @@ class JobManager:
                     acc["email"], acc["password"],
                     lambda: totp_now(acc["totp_secret"]),
                     workspace_id=workspace_id, prefer_kind=prefer_kind,
-                    email_code_provider=lambda: mail_provider.wait_for_code(
-                        acc["email"], log=lambda m: self._log(job_id, m)),
+                    email_code_provider=lambda: mail_provider.wait_for_code_smart(
+                        acc, log=lambda m: self._log(job_id, m)),
                 )
             except Exception as exc:
                 db.update_job(job_id, proxy_desc=lease_desc)

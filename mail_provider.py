@@ -59,11 +59,28 @@ def extract_code(content: str) -> str:
     return codes[0] if codes else ""
 
 
-def find_code_in_messages(messages: list[dict[str, Any]], min_id: int = 0) -> str:
-    """在邮件列表里找最新的 OpenAI 验证码（id > min_id 的新邮件优先）。"""
+def _parse_received_at(m: dict[str, Any]) -> float:
+    """receivedAt 'YYYY-MM-DD HH:MM:SS'（按 UTC 解析）→ epoch。失败返回 0。"""
+    raw = (m.get("receivedAt") or "").strip()
+    if not raw:
+        return 0.0
+    try:
+        import calendar
+        return float(calendar.timegm(time.strptime(raw, "%Y-%m-%d %H:%M:%S")))
+    except (ValueError, OverflowError):
+        return 0.0
+
+
+def find_code_in_messages(messages: list[dict[str, Any]], min_id: int = 0,
+                          since_ts: float = 0.0) -> str:
+    """在邮件列表里找最新的 OpenAI 验证码（id > min_id，且如果有 since_ts 则只认其后的邮件）。"""
     for m in messages:
         if int(m.get("id") or 0) <= min_id:
             continue
+        if since_ts:
+            ts = _parse_received_at(m)
+            if ts and ts < since_ts:
+                continue
         subj = m.get("subject") or ""
         sender = m.get("from") or ""
         if not (_VERIFY_SUBJECT_RE.search(subj) or (_OPENAI_FROM_RE.search(sender) and "code" in subj.lower())):
@@ -78,12 +95,9 @@ def wait_for_code(email: str, *, timeout: float = 120.0, interval: float = 3.0,
                   log: Optional[Callable[[str], None]] = None) -> str:
     """发送 OTP 后调用：先记录当前最新邮件 id 作为基线，然后轮询等新验证码邮件。"""
     log = log or (lambda _m: None)
-    baseline = 0
-    try:
-        msgs = fetch_messages(email)
-        baseline = max((int(m.get("id") or 0) for m in msgs), default=0)
-    except MailError:
-        pass  # 基线拿不到就从 0 开始，不过滤
+    # 不用 id 基线过滤：OTP 邮件可能在基线快照同一秒到达而被永久漏掉（竞态）。
+    # 改用时间过滤：只认等待开始后到达的邮件（留 90 秒时钟/投递容差），避免拿到历史旧码。
+    since = time.time() - 90
     deadline = time.time() + timeout
     while time.time() < deadline:
         time.sleep(interval)
@@ -92,8 +106,52 @@ def wait_for_code(email: str, *, timeout: float = 120.0, interval: float = 3.0,
         except MailError as exc:
             log(f"      接码: {exc}（继续等待）")
             continue
-        code = find_code_in_messages(msgs, min_id=baseline)
+        code = find_code_in_messages(msgs, since_ts=since)
         if code:
             return code
         log(f"      接码: 等待 {email} 的验证码邮件中... 已有 {len(msgs)} 封")
     raise MailError(f"等待 {email} 的验证码邮件超时（{int(timeout)}s）")
+
+def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: float = 4.0,
+                        log: Optional[Callable[[str], None]] = None) -> str:
+    """veilimage 类直连取码 API：GET 返回里直接含 6 位验证码。"""
+    log = log or (lambda _m: None)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            r = requests.get(pickup_url, timeout=20)
+            if r.status_code == 200:
+                txt = r.text or ""
+                try:
+                    j = r.json()
+                    txt = txt + " " + str(j.get("code") or "") + " " + str(j.get("data") or "")
+                except ValueError:
+                    pass
+                codes = _CODE_RE.findall(txt)
+                if codes:
+                    log(f"pickup_url 接码成功: {codes[0]}")
+                    return codes[0]
+        except requests.RequestException as exc:
+            log(f"      pickup_url 接码: {str(exc)[:100]}（继续等待）")
+        time.sleep(interval)
+    raise MailError(f"pickup_url 等待验证码超时（{int(timeout)}s）")
+
+
+def wait_for_code_smart(acc: dict, *, timeout: float = 150.0,
+                        log: Optional[Callable[[str], None]] = None) -> str:
+    """按账号凭证自动选接码通道：IMAP OAuth（outlook）> pickup_url（veilimage）> CloudMail。"""
+    log = log or (lambda _m: None)
+    email = acc["email"]
+    cid = (acc.get("mail_client_id") or "").strip()
+    crt = (acc.get("mail_refresh_token") or "").strip()
+    purl = (acc.get("mail_pickup_url") or "").strip()
+    if cid and crt:
+        import imap_mail
+        log("接码通道: IMAP (outlook oauth)")
+        return imap_mail.wait_for_code_imap(email, cid, crt, timeout=timeout, since_ts=time.time() - 10, log=log)
+    if purl:
+        log("接码通道: pickup_url (直连API)")
+        return wait_for_pickup_url(purl, timeout=timeout, log=log)
+    log("接码通道: CloudMail")
+    return wait_for_code(email, timeout=timeout, log=log)
+

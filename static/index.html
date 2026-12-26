@@ -290,6 +290,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <button class="btn sm" id="team-import" type="button">导入母号</button>
         <button class="btn ghost sm" id="team-refresh" type="button">刷新成员</button>
         <button class="btn ghost sm" id="team-seat-cost" type="button">高级席位价格</button>
+        <select id="team-iq-acc" style="width:170px" title="智商抽测账号"><option value="">随机抽测</option></select>
         <button class="btn ghost sm" id="team-iq" type="button">测本车智商</button>
         <button class="btn ghost sm" id="team-run" type="button">立即执行一次</button>
         <button class="btn ghost sm" id="team-new" type="button">新建配置</button>
@@ -784,10 +785,7 @@ async function loadTeamConfigs(keep) {
       if (!keep || !teamConfigs.find(c => c.id === currentTeamId)) currentTeamId = teamConfigs[0].id;
       sel.value = String(currentTeamId);
       fillTeamForm(teamCfgById(currentTeamId));
-      await loadTeamSnapshot();
-      await loadTeamSeats();
-      await loadTeamLogs();
-      await loadIQLatest();
+      await Promise.allSettled([loadTeamSnapshot(), loadTeamSeats(), loadTeamLogs(), loadIQLatest()]);
     } else {
       currentTeamId = null;
       fillTeamForm(null);
@@ -827,7 +825,7 @@ $("#team-del").onclick = async () => {
   try { await api(`/api/team/configs/${currentTeamId}`, { method: "DELETE" }); currentTeamId = null; toast("已删除"); loadTeamConfigs(); }
   catch (e) { toast("删除失败: " + e.message); }
 };
-$("#team-refresh").onclick = async () => { await loadTeamSnapshot(); await loadTeamSeats(); await loadTeamLogs(); await loadIQLatest(); };
+$("#team-refresh").onclick = async () => { await Promise.allSettled([loadTeamSnapshot(), loadTeamSeats(), loadTeamLogs(), loadIQLatest()]); };
 
 function fmtMoney(amount, currency, minor) {
   if (amount === null || amount === undefined) return "-";
@@ -873,108 +871,42 @@ $("#team-seat-cost").onclick = async () => {
 
 
 /* ---------------- 本车智商 ---------------- */
-const IQ_GRADE = { pass: ["正常", "success"], suspect: ["可疑", "running"], downgraded: ["疑似降智", "failed"] };
-
-function iqGaugeSVG(score, grade) {
-  const R = 52, C = 2 * Math.PI * R, frac = Math.max(0, Math.min(100, score)) / 100;
-  const col = grade === "pass" ? "var(--color-ok)" : grade === "suspect" ? "var(--color-warn)" : "var(--color-error)";
-  return `<svg id="iq-gauge" width="132" height="132" viewBox="0 0 132 132">
-    <circle cx="66" cy="66" r="${R}" fill="none" stroke="var(--color-rule)" stroke-width="7"/>
-    <circle cx="66" cy="66" r="${R}" fill="none" stroke="${col}" stroke-width="7"
-      stroke-dasharray="${(C * frac).toFixed(1)} ${C.toFixed(1)}" stroke-linecap="butt"
-      transform="rotate(-90 66 66)"/>
-    <text x="66" y="62" text-anchor="middle" font-family="var(--font-outlier)" font-size="30" font-weight="700" fill="var(--color-ink)">${score}</text>
-    <text x="66" y="84" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--color-muted)">IQ SCORE</text>
-  </svg>`;
-}
-
 function renderIQ(d) {
   const panel = $("#iq-panel");
   if (!d) { panel.classList.add("hidden"); return; }
-  const [gLabel, gCls] = IQ_GRADE[d.grade] || ["未知", "queued"];
   const ts = d.tested_at || d.created_at;
-  const chips = (d.items || []).map(it =>
-    `<span class="badge b-${it.ok ? "success" : "failed"}" title="${esc(it.name)} · ${it.latency_ms}ms${it.error ? " · " + esc(it.error) : ""}"
-       style="font-size:10px;cursor:default">${it.ok ? "✓" : "✗"} ${esc(it.name)}</span>`).join(" ");
   // 鹈鹕骑自行车 SVG：img data-uri 渲染（img 内的 SVG 不执行脚本，天然防注入）
   const pel = d.pelican || {};
   const pelBlock = pel.svg ? `
-      <div style="margin-left:auto;text-align:center">
-        <div style="width:180px;height:150px;border:1px solid var(--color-line);border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden">
-          <img style="max-width:100%;max-height:100%" alt="pelican" src="data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(pel.svg)))}">
+      <div style="flex:1;min-width:300px;text-align:center">
+        <div style="border:1px solid var(--color-line);border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden;min-height:280px">
+          <img style="width:100%;max-height:380px;object-fit:contain" alt="pelican" src="data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(pel.svg)))}">
         </div>
-        <div class="muted" style="font-size:10.5px;margin-top:4px">鹈鹕骑自行车 · ${(pel.stats||{}).elements||0} 元素 / ${(pel.stats||{}).circles||0} 轮 · 肉眼验收</div>
-      </div>` : "";
+      </div>` : `<div class="muted" style="padding:20px">鹈鹕图生成失败${pel.error ? "：" + esc(pel.error) : ""}</div>`;
   panel.innerHTML = `
-    <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap">
-      <div>${iqGaugeSVG(d.score, d.grade)}</div>
-      <div style="flex:1;min-width:280px">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
-          <b style="font-family:var(--font-display);font-size:15px">本车智商</b>
-          <span class="badge b-${gCls}">${gLabel}</span>
-          <span class="mono muted" style="font-size:12px">${esc(d.model || "")}</span>
-        </div>
-        <div class="mono" style="font-size:12px;color:var(--color-muted);line-height:1.8">
-          抽测账号 <b style="color:var(--color-ink)">${esc(d.account || d.account_email || "-")}</b><br>
-          测试时间 ${esc(ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "-")} · 耗时 ${(d.duration_ms / 1000).toFixed(1)}s · 全程走代理
-        </div>
-        <div style="margin-top:8px;display:flex;gap:4px;flex-wrap:wrap">${chips}</div>
-        <div style="margin-top:8px">
-          <button class="btn ghost sm" id="iq-download" type="button">下载图片</button>
-          <span class="muted" style="font-size:11px;margin-left:8px">固定题库 7 题（指令遵循/陷阱题/算术/解码/捞针/去重/逻辑），确定性判分，分数跨时间可比。≥85 正常，60-84 可疑，&lt;60 疑似降智。鹈鹕画图不计分，肉眼验收。</span>
-        </div>
-      </div>
-      ${pelBlock}
-    </div>`;
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap">
+      <b style="font-family:var(--font-display);font-size:15px">降智检测 · 鹈鹕骑自行车</b>
+      <span class="mono muted" style="font-size:12px">${esc(d.model || "")}</span>
+      <span class="mono" style="font-size:12px;color:var(--color-muted)">
+        抽测 <b style="color:var(--color-ink)">${esc(d.account || d.account_email || "-")}</b>
+        · ${esc(ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "-")}
+        · 耗时 ${(d.duration_ms / 1000).toFixed(1)}s
+      </span>
+      <button class="btn ghost sm" id="iq-download" type="button" style="margin-left:auto">下载 SVG</button>
+    </div>
+    <div style="display:flex;gap:20px">${pelBlock}</div>`;
   panel.classList.remove("hidden");
-  $("#iq-download").onclick = () => downloadIQCard(d);
-}
-
-function downloadIQCard(d) {
-  // 把智商面板画成 PNG（canvas 手绘，所见即所得的报告卡）
-  const cv = document.createElement("canvas");
-  cv.width = 640; cv.height = 300;
-  const x = cv.getContext("2d");
-  const [gLabel] = IQ_GRADE[d.grade] || ["未知"];
-  const gcol = d.grade === "pass" ? "#1e7a4f" : d.grade === "suspect" ? "#8a5a00" : "#b03030";
-  x.fillStyle = "#f2f1f4"; x.fillRect(0, 0, 640, 300);
-  x.strokeStyle = "#22232a"; x.lineWidth = 2; x.strokeRect(10, 10, 620, 280);
-  x.strokeStyle = "#22232a"; x.lineWidth = 1; x.beginPath(); x.moveTo(10, 62); x.lineTo(630, 62); x.stroke();
-  x.fillStyle = "#22232a"; x.font = "700 20px 'Microsoft YaHei',sans-serif"; x.fillText("本车智商体检报告", 24, 40);
-  x.textAlign = "right"; x.font = "12px Consolas,monospace"; x.fillStyle = "#55555f";
-  x.fillText(new Date((d.tested_at || d.created_at) * 1000).toLocaleString("zh-CN", { hour12: false }), 616, 40);
-  x.textAlign = "left";
-  // 分数环
-  const cx = 105, cy = 175, R = 62;
-  x.lineWidth = 9; x.strokeStyle = "#d6d4dc";
-  x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.stroke();
-  x.strokeStyle = gcol;
-  x.beginPath(); x.arc(cx, cy, R, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(d.score, 100) / 100); x.stroke();
-  x.fillStyle = "#22232a"; x.font = "700 34px Consolas,monospace"; x.textAlign = "center";
-  x.fillText(String(d.score), cx, cy + 4);
-  x.font = "10px 'Microsoft YaHei',sans-serif"; x.fillStyle = "#55555f"; x.fillText("IQ SCORE", cx, cy + 24);
-  x.textAlign = "left";
-  // 明细
-  x.fillStyle = "#22232a"; x.font = "700 15px 'Microsoft YaHei',sans-serif";
-  x.fillText(gLabel, 200, 110);
-  x.font = "12px Consolas,monospace"; x.fillStyle = "#55555f";
-  x.fillText("model: " + (d.model || "-"), 200, 136);
-  x.fillText("account: " + (d.account || d.account_email || "-"), 200, 158);
-  x.fillText("duration: " + (d.duration_ms / 1000).toFixed(1) + "s · via proxy", 200, 180);
-  let yy = 214;
-  x.font = "12px 'Microsoft YaHei',sans-serif";
-  (d.items || []).forEach((it, i) => {
-    const col = 200 + (i % 4) * 108, row = yy + Math.floor(i / 4) * 26;
-    x.fillStyle = it.ok ? "#1e7a4f" : "#b03030";
-    x.fillText((it.ok ? "✓ " : "✗ ") + it.name, col, row);
-  });
-  const a = document.createElement("a");
-  a.download = `iq-${d.config_id || ""}-${d.score}-${Date.now()}.png`;
-  a.href = cv.toDataURL("image/png");
-  a.click();
+  $("#iq-download").onclick = () => {
+    if (!pel.svg) return toast("没有可下载的图", "error");
+    const a = document.createElement("a");
+    a.download = `pelican-${(d.account || d.account_email || "test").replace(/[@+.]/g, "_")}-${Date.now()}.svg`;
+    a.href = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(pel.svg)));
+    a.click();
+  };
 }
 
 async function loadIQLatest() {
+  loadIQCandidates();
   if (!currentTeamId) { renderIQ(null); return; }
   try {
     const d = await api(`/api/team/${currentTeamId}/iq-latest`);
@@ -982,17 +914,37 @@ async function loadIQLatest() {
   } catch (e) { renderIQ(null); }
 }
 
+let _iqCandSeq = 0;
+async function loadIQCandidates() {
+  const sel = $("#team-iq-acc");
+  if (!sel) return;
+  const seq = ++_iqCandSeq, cid = currentTeamId;
+  if (!cid) return;
+  try {
+    const d = await api(`/api/team/${cid}/iq-candidates`);
+    if (seq !== _iqCandSeq || cid !== currentTeamId) return;  // 过期结果丢弃
+    const keep = sel.value;
+    sel.innerHTML = `<option value="">随机抽测</option>`;
+    for (const em of d.candidates || []) {
+      const o = document.createElement("option");
+      o.value = em; o.textContent = em;
+      sel.appendChild(o);
+    }
+    if (keep && [...sel.options].some(o => o.value === keep)) sel.value = keep;
+  } catch (e) { /* 候选加载失败不阻塞随机抽测 */ }
+}
+
 $("#team-iq").onclick = async () => {
   if (!currentTeamId) { toast("先选择团队配置", "error"); return; }
   const btn = $("#team-iq"), panel = $("#iq-panel");
+  const wantEmail = ($("#team-iq-acc") || {}).value || "";
   btn.disabled = true; btn.textContent = "测试中…";
   panel.classList.remove("hidden");
-  panel.innerHTML = `<div class="muted" style="padding:14px">正在随机抽取成员号跑 7 题体检（走代理，约 10-30 秒）…</div>`;
+  panel.innerHTML = `<div class="muted" style="padding:14px">正在用 ${esc(wantEmail || "随机成员号")} 画鹈鹕（走代理，约 20-60 秒）…</div>`;
   try {
-    const d = await api(`/api/team/${currentTeamId}/iq-test`, { method: "POST" });
+    const d = await api(`/api/team/${currentTeamId}/iq-test`, { method: "POST", body: JSON.stringify(wantEmail ? { email: wantEmail } : {}) });
     renderIQ(d);
-    const [gLabel] = IQ_GRADE[d.grade] || ["?"];
-    toast(`本车智商 ${d.score} 分 · ${gLabel}`);
+    toast("鹈鹕图已生成，肉眼验收");
   } catch (e) {
     panel.innerHTML = `<div style="color:var(--color-error);padding:14px">测试失败：${esc(e.message || e)}</div>`;
   } finally {

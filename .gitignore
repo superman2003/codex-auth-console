@@ -8,3 +8,8 @@ server.log
 .venv/
 venv/
 .hallmark/
+# 凭证/token 导出物 —— 永不入库
+*_sub2_session.json
+*凭证*.txt
+*四段*.txt
+static/pelican_*.svg

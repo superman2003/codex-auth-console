@@ -82,8 +82,8 @@ def run_pipeline(cfg: dict[str, Any], email: str) -> dict[str, Any]:
                 acc["email"], acc["password"],
                 lambda: totp_now(acc["totp_secret"]),
                 workspace_id=workspace_id,
-                email_code_provider=lambda: mail_provider.wait_for_code(
-                    acc["email"], log=lambda m: log(f"{tag} {m}")),
+                email_code_provider=lambda: mail_provider.wait_for_code_smart(
+                    acc, log=lambda m: log(f"{tag} {m}")),
             )
             return res
 

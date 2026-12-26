@@ -141,6 +141,12 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE accounts ADD COLUMN health_checked_at INTEGER NOT NULL DEFAULT 0")
     if "health_detail" not in cols:
         c.execute("ALTER TABLE accounts ADD COLUMN health_detail TEXT NOT NULL DEFAULT ''")
+    if "mail_client_id" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN mail_client_id TEXT NOT NULL DEFAULT ''")
+    if "mail_refresh_token" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN mail_refresh_token TEXT NOT NULL DEFAULT ''")
+    if "mail_pickup_url" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN mail_pickup_url TEXT NOT NULL DEFAULT ''")
     tcols = {r[1] for r in c.execute("PRAGMA table_info(team_configs)").fetchall()}
     for col, ddl in (
         ("token_exp", "ALTER TABLE team_configs ADD COLUMN token_exp INTEGER NOT NULL DEFAULT 0"),
@@ -236,6 +242,7 @@ ACCOUNT_FIELDS = [
     "email_name", "plan_type", "chatgpt_account_id", "chatgpt_user_id", "organization_id",
     "access_token", "refresh_token", "id_token", "expires_at", "last_proxy_ip", "last_proxy_desc",
     "health_status", "health_checked_at", "health_detail",
+    "mail_client_id", "mail_refresh_token", "mail_pickup_url",
 ]
 
 

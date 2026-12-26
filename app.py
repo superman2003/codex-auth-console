@@ -673,8 +673,17 @@ def api_team_iq_test(cid: int):
         proxy_url = api.session.proxies.get("http") if api.session.proxies else ""
         if not proxy_url:
             return err(400, "内部错误：团队 API 未携带代理")
+        want_email = ((request.get_json(silent=True) or {}).get("email") or "").strip().lower()
         try:
-            acc = iq_mod.pick_random_member_account(cfg, api)
+            if want_email:
+                member_emails = {(u.get("email") or "").lower() for u in api.all_users()}
+                if want_email not in member_emails:
+                    return err(400, f"{want_email} 不是本车成员")
+                acc = next((a for a in db.list_accounts() if a["email"].strip().lower() == want_email and a.get("access_token")), None)
+                if not acc:
+                    return err(400, f"{want_email} 未导入控制台或没有 token")
+            else:
+                acc = iq_mod.pick_random_member_account(cfg, api)
         except iq_mod.IQError as exc:
             return err(400, str(exc))
         try:
@@ -686,6 +695,25 @@ def api_team_iq_test(cid: int):
     res["id"] = db.iq_save(cid, res)
     db.team_log(cid, "iq_test", res["account"], f"本车智商 {res['score']} 分 ({res['grade']}) · {res['model']}")
     return jsonify(res)
+
+
+@app.get("/api/team/<int:cid>/iq-candidates")
+def api_team_iq_candidates(cid: int):
+    """本车成员里「已导入且有 token」的可抽测账号。"""
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    try:
+        api = team_mod.build_api(cfg)
+    except (team_mod.TeamError, RuntimeError) as exc:
+        return err(400, str(exc))
+    try:
+        member_emails = {(u.get("email") or "").lower() for u in api.all_users()}
+        cands = sorted(a["email"] for a in db.list_accounts()
+                       if a["email"].strip().lower() in member_emails and a.get("access_token"))
+    finally:
+        team_mod.close_api(api)
+    return jsonify({"candidates": cands})
 
 
 @app.get("/api/team/<int:cid>/iq-latest")
