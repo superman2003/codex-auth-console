@@ -230,6 +230,19 @@ input, textarea, select { caret-color: var(--color-accent); }
     </div>
 
     <div class="blk">
+      <div class="blkhead"><h2>sub2api 推送（自动入分组）</h2></div>
+      <div class="row">
+        <div class="field" style="flex:1 1 300px"><label>sub2api 地址</label>
+          <input id="s2-url" placeholder="https://sub2api.example.com" /></div>
+        <div class="field" style="flex:1 1 280px"><label>管理员 key（x-api-key）</label>
+          <input id="s2-key" type="password" placeholder="未设置" autocomplete="off" /></div>
+        <button class="btn" id="s2-save" type="button">保存</button>
+        <button class="btn ghost" id="s2-test" type="button">测试 + 拉分组</button>
+      </div>
+      <div id="s2-result" class="muted" style="margin-top:8px;font-size:12.5px"></div>
+    </div>
+
+    <div class="blk">
       <div class="toolbar">
         <h2>账号列表</h2>
         <span class="spacer"></span>
@@ -297,6 +310,8 @@ input, textarea, select { caret-color: var(--color-accent); }
         <label class="chk-label"><input type="checkbox" id="t-fromaccept" checked> TTL 从接受开始</label>
         <label class="chk-label"><input type="checkbox" id="t-enabled" checked> 启用调度</label>
         <label class="chk-label" title="邀请成功后自动登录子号接受邀请并重登团队空间出 token"><input type="checkbox" id="t-autopipe" checked> 自动接受+授权</label>
+        <div class="field" style="flex:0 0 190px"><label>sub2api 分组（自动推送）</label>
+          <select id="t-s2group"><option value="">不推送</option></select></div>
         <button class="btn" id="team-save" type="button">保存</button>
       </div>
       <details style="margin-top:10px"><summary>高级：手动 access_token（调试用）</summary>
@@ -746,6 +761,7 @@ function fillTeamForm(cfg) {
   $("#t-seat").value = cfg ? cfg.seat_type || "prolite" : "prolite";
   $("#t-ttl").value = cfg ? (cfg.seat_ttl_seconds/3600).toFixed(2) : "24";
   $("#t-limit").value = cfg ? cfg.seat_limit : 8;
+  $("#t-s2group").value = cfg ? (cfg.sub2api_group_id || "") : "";
   $("#t-refill").checked = cfg ? !!cfg.auto_refill : true;
   $("#t-fromaccept").checked = cfg ? !!cfg.ttl_from_accept : true;
   $("#t-enabled").checked = cfg ? !!cfg.enabled : true;
@@ -788,6 +804,8 @@ $("#team-save").onclick = async () => {
     seat_ttl_seconds: Math.max(0, Math.round(ttlH * 3600)), seat_limit: +$("#t-limit").value || 0,
     auto_refill: $("#t-refill").checked, ttl_from_accept: $("#t-fromaccept").checked, enabled: $("#t-enabled").checked,
     auto_pipeline: $("#t-autopipe").checked,
+    sub2api_group_id: +$("#t-s2group").value || 0,
+    sub2api_group_name: (S2_GROUPS.find(g => g.id === +$("#t-s2group").value) || {}).name || "",
   };
   const tok = $("#t-token").value.trim();
   if (tok) body.token_override = tok;
@@ -1283,6 +1301,44 @@ $("#px-test").onclick = async () => {
       : `<span style="color:var(--red)">✗ 测试失败</span> ${esc(r.error || r.ip_error || r.openai_error || JSON.stringify(r))}`;
   } catch (e) { $("#px-result").textContent = "测试失败: " + e.message; }
 };
+/* ---------------- sub2api ---------------- */
+let S2_GROUPS = [];
+async function loadS2Settings() {
+  try {
+    const st = await api("/api/settings");
+    if (st.sub2api_url) $("#s2-url").value = st.sub2api_url;
+    if (st.sub2api_key_set) $("#s2-key").placeholder = "已设置（留空不改）";
+    if (st.sub2api_url && st.sub2api_key_set) loadS2Groups(true);
+  } catch (e) {}
+}
+async function loadS2Groups(quiet) {
+  try {
+    const d = await api("/api/sub2api/groups");
+    S2_GROUPS = d.groups || [];
+    const sel = $("#t-s2group");
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">不推送</option>` +
+      S2_GROUPS.map(g => `<option value="${g.id}">${esc(g.name)} (#${g.id})</option>`).join("");
+    sel.value = cur;
+    if (!quiet) $("#s2-result").innerHTML = `<span style="color:var(--green)">连接成功</span> · ${S2_GROUPS.length} 个分组`;
+  } catch (e) {
+    if (!quiet) $("#s2-result").innerHTML = `<span style="color:var(--red)">连接失败: ${esc(e.message)}</span>`;
+  }
+}
+$("#s2-save").onclick = async () => {
+  try {
+    await api("/api/settings", { method: "POST", body: JSON.stringify({
+      sub2api_url: $("#s2-url").value.trim(), sub2api_key: $("#s2-key").value.trim() }) });
+    $("#s2-result").innerHTML = `<span style="color:var(--green)">已保存</span>`;
+    loadS2Groups(true);
+  } catch (e) { $("#s2-result").innerHTML = `<span style="color:var(--red)">保存失败: ${esc(e.message)}</span>`; }
+};
+$("#s2-test").onclick = async () => {
+  $("#s2-result").textContent = "连接中…";
+  await $("#s2-save").onclick();
+  await loadS2Groups(false);
+};
+
 $("#px-save-default").onclick = async () => {
   const d = getDefaultProxy();
   let v = $("#px-input").value.trim();
@@ -1300,6 +1356,7 @@ $("#px-save-default").onclick = async () => {
 };
 
 initProxyPanel();
+loadS2Settings();
 loadAccounts();
 loadTeamConfigs();
 setInterval(() => { if (!$("#tab-accounts").classList.contains("hidden")) loadAccounts(); }, 4000);

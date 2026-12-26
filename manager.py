@@ -171,6 +171,11 @@ class JobManager:
                 last_proxy_ip=ip, last_proxy_desc=lease_desc,
             )
             db.update_job(job_id, proxy_desc=lease_desc, proxy_ip=ip)
+            try:
+                import sub2api
+                sub2api.push_account(acc["email"], reason="重新授权成功")
+            except Exception:  # noqa: BLE001
+                pass
             return res
 
     # ---- refresh ----
@@ -180,7 +185,8 @@ class JobManager:
             raise ValueError("账号不存在")
         if not acc.get("refresh_token"):
             raise AuthError("该账号没有 refresh_token", step="refresh")
-        with ProxyLease(acc.get("proxy") or "auto", rotate_sid=False) as proxy_url:
+        spec, _ = resolve_account_spec(acc.get("proxy") or "", acc["email"], db.default_proxy())
+        with ProxyLease(spec, rotate_sid=False, strict=True) as proxy_url:
             data = refresh_tokens(acc["refresh_token"], proxy=proxy_url)
         access = data.get("access_token", acc["access_token"])
         refresh = data.get("refresh_token") or acc["refresh_token"]
@@ -188,4 +194,9 @@ class JobManager:
         exp = extract_user_info(idt, access).get("exp") or (int(time.time()) + int(data.get("expires_in", 0) or 0))
         db.update_account(account_id, access_token=access, refresh_token=refresh, id_token=idt,
                           expires_at=int(exp), status="success", error="")
+        try:
+            import sub2api
+            sub2api.push_account(acc["email"], reason="token 刷新")
+        except Exception:  # noqa: BLE001
+            pass
         return data

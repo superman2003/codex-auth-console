@@ -126,6 +126,13 @@ def run_pipeline(cfg: dict[str, Any], email: str) -> dict[str, Any]:
         msg = f"团队 token 已写入（plan={u.get('plan_type') or '-'}）" if in_team else f"警告：签发的 token 不属于目标空间（{ws_now[:8]}）"
         log(f"[4/4] {msg}")
         _update_seat(cfg_id, email, "success" if in_team else "failed", msg)
+        if in_team:
+            try:
+                import sub2api
+                if sub2api.push_account(email, reason="pipeline 完成"):
+                    log("[4/4] 已推送到 sub2api 分组")
+            except Exception as exc:  # noqa: BLE001
+                log(f"[4/4] sub2api 推送失败：{exc}")
         return {"ok": in_team, "email": email, "plan_type": u.get("plan_type", ""), "workspace_id": ws_now}
 
 

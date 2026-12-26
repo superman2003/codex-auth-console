@@ -147,6 +147,8 @@ def _migrate(c: sqlite3.Connection) -> None:
         ("cookie", "ALTER TABLE team_configs ADD COLUMN cookie TEXT NOT NULL DEFAULT ''"),
         ("auto_pipeline", "ALTER TABLE team_configs ADD COLUMN auto_pipeline INTEGER NOT NULL DEFAULT 1"),
         ("proxy", "ALTER TABLE team_configs ADD COLUMN proxy TEXT NOT NULL DEFAULT ''"),
+        ("sub2api_group_id", "ALTER TABLE team_configs ADD COLUMN sub2api_group_id INTEGER NOT NULL DEFAULT 0"),
+        ("sub2api_group_name", "ALTER TABLE team_configs ADD COLUMN sub2api_group_name TEXT NOT NULL DEFAULT ''"),
     ):
         if col not in tcols:
             c.execute(ddl)
@@ -336,7 +338,7 @@ def list_jobs(limit: int = 100) -> list[dict[str, Any]]:
 _TEAM_CONFIG_FIELDS = {
     "name", "owner_account_id", "token_override", "token_exp", "cookie", "workspace_id", "role",
     "seat_type", "seat_ttl_seconds", "auto_refill", "seat_limit", "ttl_from_accept", "enabled",
-    "last_run_at", "last_error", "auto_pipeline",
+    "last_run_at", "last_error", "auto_pipeline", "proxy", "sub2api_group_id", "sub2api_group_name",
 }
 
 
@@ -345,8 +347,8 @@ def team_add_config(data: dict[str, Any]) -> int:
         c = conn()
         cur = c.execute(
             "INSERT INTO team_configs(name,owner_account_id,token_override,token_exp,cookie,workspace_id,role,seat_type,"
-            "seat_ttl_seconds,auto_refill,seat_limit,ttl_from_accept,enabled,created_at,updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "seat_ttl_seconds,auto_refill,seat_limit,ttl_from_accept,enabled,proxy,sub2api_group_id,sub2api_group_name,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 (data.get("name") or "").strip(),
                 int(data.get("owner_account_id") or 0),
@@ -361,6 +363,9 @@ def team_add_config(data: dict[str, Any]) -> int:
                 int(data.get("seat_limit") or 8),
                 1 if data.get("ttl_from_accept", True) else 0,
                 1 if data.get("enabled", True) else 0,
+                (data.get("proxy") or "").strip(),
+                int(data.get("sub2api_group_id") or 0),
+                (data.get("sub2api_group_name") or "").strip(),
                 now(), now(),
             ),
         )

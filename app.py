@@ -234,7 +234,11 @@ def api_refresh():
 # ------------------------------ proxy -------------------------------------
 @app.get("/api/settings")
 def api_settings_get():
-    return jsonify({"default_proxy": db.default_proxy()})
+    return jsonify({
+        "default_proxy": db.default_proxy(),
+        "sub2api_url": db.get_setting("sub2api_url", ""),
+        "sub2api_key_set": bool(db.get_setting("sub2api_key", "")),
+    })
 
 
 @app.post("/api/settings")
@@ -242,7 +246,50 @@ def api_settings_set():
     body = request.get_json(silent=True) or {}
     if "default_proxy" in body:
         db.set_setting("default_proxy", (body.get("default_proxy") or "").strip())
-    return jsonify({"ok": True, "default_proxy": db.default_proxy()})
+    if "sub2api_url" in body:
+        db.set_setting("sub2api_url", (body.get("sub2api_url") or "").strip())
+    if "sub2api_key" in body and body.get("sub2api_key"):
+        db.set_setting("sub2api_key", (body.get("sub2api_key") or "").strip())
+    return jsonify({"ok": True, "default_proxy": db.default_proxy(),
+                    "sub2api_url": db.get_setting("sub2api_url", ""),
+                    "sub2api_key_set": bool(db.get_setting("sub2api_key", ""))})
+
+
+@app.get("/api/sub2api/groups")
+def api_sub2api_groups():
+    """从 sub2api 拉分组列表（配了 url+key 才可用）。"""
+    import sub2api
+    try:
+        groups = sub2api.list_groups()
+    except sub2api.Sub2APIError as exc:
+        return err(400, str(exc))
+    return jsonify({"groups": groups})
+
+
+@app.post("/api/team/<int:cid>/sub2api-push")
+def api_team_sub2api_push(cid: int):
+    """手动把本车所有已授权成员号推到配置的分组。"""
+    import sub2api
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    gid = int(cfg.get("sub2api_group_id") or 0)
+    if not gid:
+        return err(400, "本车未配置 sub2api 分组")
+    pushed, skipped, failed = 0, 0, []
+    for seat in db.team_list_seats(cid):
+        if seat["status"] not in ("invited", "active"):
+            continue
+        try:
+            r = sub2api.push_account(seat["email"], reason="手动批量推送")
+            if r:
+                pushed += 1
+            else:
+                skipped += 1
+        except sub2api.Sub2APIError as exc:
+            failed.append(f"{seat['email']}: {exc}")
+    db.team_log(cid, "sub2api_push", "", f"批量推送完成 pushed={pushed} skipped={skipped} failed={len(failed)}")
+    return jsonify({"ok": not failed, "pushed": pushed, "skipped": skipped, "failed": failed})
 
 
 @app.get("/api/proxy/detect")
@@ -373,6 +420,11 @@ def health_check_one(acc: dict[str, Any], fix: bool = True) -> dict[str, Any]:
                         _save_health(acc["id"], res2)
                         out.update({"ok": True, "state": "refreshed", "plan_type": res2.get("plan_type", ""),
                                     "primary": res2.get("primary"), "secondary": res2.get("secondary")})
+                        try:
+                            import sub2api
+                            sub2api.push_account(acc["email"], reason="401 复活重推")
+                        except Exception:  # noqa: BLE001
+                            pass
                         return out
             except Exception as exc:  # noqa: BLE001
                 out["refresh_error"] = str(exc)[:160]
@@ -481,13 +533,13 @@ def api_team_patch_config(cid: int):
         return err(404, "配置不存在")
     b = request.get_json(silent=True) or {}
     fields: dict[str, Any] = {}
-    for k in ("name", "workspace_id", "role", "seat_type", "token_override"):
+    for k in ("name", "workspace_id", "role", "seat_type", "token_override", "proxy", "sub2api_group_name"):
         if b.get(k) is not None:
             fields[k] = (b[k] or "").strip()
-    for k in ("owner_account_id", "seat_ttl_seconds", "seat_limit"):
+    for k in ("owner_account_id", "seat_ttl_seconds", "seat_limit", "sub2api_group_id"):
         if b.get(k) is not None:
             fields[k] = int(b[k] or 0)
-    for k in ("auto_refill", "ttl_from_accept", "enabled"):
+    for k in ("auto_refill", "ttl_from_accept", "enabled", "auto_pipeline"):
         if b.get(k) is not None:
             fields[k] = 1 if b[k] else 0
     db.team_update_config(cid, **fields)

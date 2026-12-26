@@ -1,0 +1,160 @@
+"""sub2api 推送：把账号 token 自动推送到指定分组。
+
+协议（来自 sub2api 源码 backend/internal/server/routes/admin.go）：
+  GET  {base}/api/v1/admin/groups                       分组列表
+  POST {base}/api/v1/admin/accounts/import/codex-session  导入/更新账号
+      body: {contents: [session_json...], group_ids: [id], update_existing: true}
+      认证: x-api-key: <管理员key>
+  update_existing=true 时按账号指纹（email/account_id/token sha256）更新而非跳过，
+  正好是「复活后重推」的语义。
+
+推送不走动态代理 —— 目标是用户自己的 sub2api 服务器，不是 OpenAI。
+"""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, Optional
+
+import requests
+
+import db
+
+
+class Sub2APIError(Exception):
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
+
+
+def _base() -> str:
+    return db.get_setting("sub2api_url", "").strip().rstrip("/")
+
+
+def _key() -> str:
+    return db.get_setting("sub2api_key", "").strip()
+
+
+def configured() -> bool:
+    return bool(_base() and _key())
+
+
+def _headers() -> dict[str, str]:
+    return {"x-api-key": _key(), "Content-Type": "application/json", "Accept": "application/json"}
+
+
+def _session() -> requests.Session:
+    sess = requests.Session()
+    sess.trust_env = False  # sub2api 是自己的服务器，不走代理也不吃环境代理
+    return sess
+
+
+def list_groups(timeout: float = 20.0) -> list[dict[str, Any]]:
+    """拉取分组列表 [{id, name, ...}]。"""
+    if not configured():
+        raise Sub2APIError("sub2api 未配置（先填地址和管理员 key）")
+    resp = _session().get(f"{_base()}/api/v1/admin/groups", headers=_headers(),
+                          params={"page": 1, "page_size": 200}, timeout=timeout)
+    if resp.status_code != 200:
+        raise Sub2APIError(f"获取分组失败 HTTP {resp.status_code}: {resp.text[:200]}", resp.status_code)
+    data = resp.json()
+    # sub2api 响应信封 {code, message, data}
+    if isinstance(data, dict) and "data" in data and isinstance(data.get("data"), (list, dict)):
+        data = data["data"]
+    items = (data.get("items") or data.get("groups") or data.get("list")
+             or (data if isinstance(data, list) else []))
+    if isinstance(items, dict):
+        items = list(items.values())
+    out = []
+    for g in items:
+        if isinstance(g, dict):
+            out.append({"id": g.get("id"), "name": g.get("name") or f"分组{g.get('id')}",
+                        "platform": g.get("platform", "")})
+    return out
+
+
+def import_sessions(exports: list[dict[str, Any]], group_ids: list[int],
+                    update_existing: bool = True, name: str = "",
+                    timeout: float = 30.0) -> dict[str, Any]:
+    """把 sub2api session JSON 推入指定分组。返回 {created, updated, failed, items}。"""
+    if not configured():
+        raise Sub2APIError("sub2api 未配置")
+    body = {
+        "contents": [json.dumps(e, ensure_ascii=False) for e in exports],
+        "update_existing": bool(update_existing),
+    }
+    if group_ids:
+        body["group_ids"] = [int(g) for g in group_ids]
+    if name:
+        body["name"] = name
+    resp = _session().post(f"{_base()}/api/v1/admin/accounts/import/codex-session",
+                           headers=_headers(), json=body, timeout=timeout)
+    if resp.status_code != 200:
+        raise Sub2APIError(f"导入失败 HTTP {resp.status_code}: {resp.text[:300]}", resp.status_code)
+    data = resp.json()
+    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+        data = data["data"]  # {code, message, data} 信封
+    return {
+        "total": data.get("total", len(exports)),
+        "created": data.get("created", 0),
+        "updated": data.get("updated", 0),
+        "failed": data.get("failed", 0),
+        "items": data.get("items") or [],
+        "errors": data.get("errors") or [],
+    }
+
+
+# --------------------------------------------------------------------------
+# 自动推送
+# --------------------------------------------------------------------------
+def _export_for_account(acc: dict[str, Any]) -> dict[str, Any]:
+    """生成 sub2api ImportCodexSession 可接受的 session JSON（与导出页一致）。"""
+    return {
+        "email": acc.get("email", ""),
+        "platform": "openai",
+        "account_id": acc.get("chatgpt_account_id", ""),
+        "chatgpt_account_id": acc.get("chatgpt_account_id", ""),
+        "chatgpt_user_id": acc.get("chatgpt_user_id", ""),
+        "user_id": acc.get("chatgpt_user_id", ""),
+        "plan_type": acc.get("plan_type", ""),
+        "organization_id": acc.get("organization_id", ""),
+        "access_token": acc.get("access_token", ""),
+        "refresh_token": acc.get("refresh_token", ""),
+        "id_token": acc.get("id_token", ""),
+        "expires_in": max(0, int(acc.get("expires_at") or 0) - int(time.time())),
+        "token_type": "Bearer",
+    }
+
+
+def _group_ids_for_email(email: str) -> list[int]:
+    """找该邮箱所在席位 → 配置的分组。可能跨多辆车 → 多个分组。"""
+    gids: list[int] = []
+    for cfg in db.team_list_configs():
+        gid = int(cfg.get("sub2api_group_id") or 0)
+        if not gid:
+            continue
+        seat = db.team_find_seat(int(cfg["id"]), email)
+        if seat and gid not in gids:
+            gids.append(gid)
+    return gids
+
+
+def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
+    """把单个账号推到它所属配置的分组。无配置/无分组/无 token 则跳过。返回结果或 None。"""
+    if not configured():
+        return None
+    email = (email or "").strip().lower()
+    acc = next((a for a in db.list_accounts() if a["email"].strip().lower() == email), None)
+    if not acc or not acc.get("access_token"):
+        return None
+    gids = _group_ids_for_email(email)
+    if not gids:
+        return None
+    res = import_sessions([_export_for_account(acc)], gids)
+    for cfg in db.team_list_configs():
+        if int(cfg.get("sub2api_group_id") or 0) in gids and db.team_find_seat(int(cfg["id"]), email):
+            db.team_log(int(cfg["id"]), "sub2api_push", email,
+                        f"已推送分组#{','.join(map(str, gids))} "
+                        f"(created={res['created']} updated={res['updated']} failed={res['failed']})"
+                        + (f" · {reason}" if reason else ""))
+    return res
