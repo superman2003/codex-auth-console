@@ -275,6 +275,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <select id="team-select" style="width:260px"></select>
         <button class="btn sm" id="team-import" type="button">导入母号</button>
         <button class="btn ghost sm" id="team-refresh" type="button">刷新成员</button>
+        <button class="btn ghost sm" id="team-seat-cost" type="button">高级席位价格</button>
         <button class="btn ghost sm" id="team-run" type="button">立即执行一次</button>
         <button class="btn ghost sm" id="team-new" type="button">新建配置</button>
         <button class="btn danger sm" id="team-del" type="button">删除配置</button>
@@ -300,6 +301,7 @@ input, textarea, select { caret-color: var(--color-accent); }
       </details>
       <div class="muted" style="margin-top:8px;font-size:12.5px">需要 workspace owner/admin 的 Cookie 或 accessToken（普通成员无邀请/踢人权限）。没有账号授权也可以直接「导入母号」。</div>
       <div id="team-meta" class="muted" style="margin-top:8px;font-size:12.5px"></div>
+      <div id="seat-cost-panel" class="hidden" style="margin-top:10px"></div>
     </div>
 
     <div class="blk">
@@ -752,6 +754,48 @@ $("#team-del").onclick = async () => {
   catch (e) { toast("删除失败: " + e.message); }
 };
 $("#team-refresh").onclick = async () => { await loadTeamSnapshot(); await loadTeamSeats(); await loadTeamLogs(); };
+
+function fmtMoney(amount, currency, minor) {
+  if (amount === null || amount === undefined) return "-";
+  try {
+    return new Intl.NumberFormat("zh-CN", { style: "currency", currency,
+      minimumFractionDigits: minor, maximumFractionDigits: minor }).format(amount);
+  } catch (e) { return `${currency} ${Number(amount).toFixed(minor)}`; }
+}
+
+$("#team-seat-cost").onclick = async () => {
+  if (!currentTeamId) { toast("先选择团队配置", "error"); return; }
+  const btn = $("#team-seat-cost"), panel = $("#seat-cost-panel");
+  btn.disabled = true; btn.textContent = "查询中…";
+  panel.classList.add("hidden");
+  try {
+    const d = await api(`/api/team/${currentTeamId}/premium-seat-cost`);
+    const cur = d.currency || "USD", minor = d.minor_unit ?? 2;
+    const interval = d.price_interval === "year" ? "年" : "月";
+    const renewal = d.active_until ? new Date(d.active_until).toLocaleString("zh-CN", { hour12: false }) : "-";
+    panel.innerHTML = `
+      <table style="max-width:640px">
+        <thead><tr><th colspan="2">新增 1 个高级席位（prolite）费用预览</th></tr></thead>
+        <tbody>
+          <tr><td style="width:180px"><b>立即应付</b></td>
+            <td class="mono" style="font-size:17px;color:var(--color-accent)"><b>${esc(fmtMoney(d.amount_due, cur, minor))}</b>
+            <span class="muted" style="font-size:12px">按本周期剩余时间折算${d.tax_amount ? `（含税 ${esc(fmtMoney(d.tax_amount, cur, minor))}）` : "（无税）"}</span></td></tr>
+          <tr><td><b>高级席位单价</b></td>
+            <td class="mono">${esc(fmtMoney(d.premium_unit_amount, cur, minor))} / 席 / ${interval}（续费价）</td></tr>
+          <tr><td><b>席位变化</b></td>
+            <td class="mono">高级席位 ${d.current_premium_seats} → ${d.target_premium_seats}（当前周期结束于 ${esc(renewal)}）</td></tr>
+          <tr><td><b>支付方式</b></td>
+            <td>${d.has_payment_method ? badge("success") + " 已绑定" : badge("failed") + " 未绑定"}</td></tr>
+        </tbody>
+      </table>
+      <div class="muted" style="font-size:12px;margin-top:4px">只读预览，不会产生任何订阅变更。价格为 OpenAI 账单系统实时报价（${esc(cur)}）。</div>`;
+    panel.classList.remove("hidden");
+  } catch (e) {
+    toast("查询失败: " + (e.message || e), "error");
+  } finally {
+    btn.disabled = false; btn.textContent = "高级席位价格";
+  }
+};
 
 $("#team-import").onclick = () => {
   openModal(`<h3>导入母号（Cookie / access_token）</h3>

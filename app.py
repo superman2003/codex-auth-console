@@ -422,6 +422,25 @@ def api_team_snapshot(cid: int):
     })
 
 
+@app.get("/api/team/<int:cid>/premium-seat-cost")
+def api_team_premium_seat_cost(cid: int):
+    """查询新增 1 个高级席位（prolite）的费用预览，只读不提交。"""
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    try:
+        api = team_mod.build_api(cfg)
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    try:
+        result = team_mod.premium_seat_cost(api)
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    finally:
+        team_mod.close_api(api)
+    return jsonify(result)
+
+
 @app.get("/api/team/<int:cid>/seats")
 def api_team_seats(cid: int):
     if not db.team_get_config(cid):

@@ -171,6 +171,11 @@ class TeamAPI:
     def subscription(self) -> dict[str, Any]:
         return self._req("GET", "/subscriptions", params={"account_id": self.workspace_id})
 
+    def preview_seat_update(self, quantities: list[dict[str, Any]]) -> dict[str, Any]:
+        """POST /subscriptions/update/preview，只预览不提交。quantities 为目标总数（按 seat_type）。"""
+        body = {"account_id": self.workspace_id, "updated_seat_quantities": quantities}
+        return self._req("POST", "/subscriptions/update/preview", json_body=body)
+
     def me(self) -> dict[str, Any]:
         return self._req("GET", "/me")
 
@@ -616,6 +621,101 @@ class TeamScheduler:
                 active_n += 1
 
         db.team_update_config(cfg_id, last_run_at=now, last_error="")
+
+
+ZERO_DECIMAL_CURRENCIES = {
+    "BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA",
+    "PYG", "RWF", "VND", "VUV", "XAF", "XOF", "XPF",
+}
+THREE_DECIMAL_CURRENCIES = {"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"}
+FOUR_DECIMAL_CURRENCIES = {"CLF", "UYW"}
+
+
+def currency_minor_unit(currency: str) -> int:
+    c = (currency or "").upper()
+    if c in ZERO_DECIMAL_CURRENCIES:
+        return 0
+    if c in THREE_DECIMAL_CURRENCIES:
+        return 3
+    if c in FOUR_DECIMAL_CURRENCIES:
+        return 4
+    return 2
+
+
+def _renewal_count(capacity: list[dict[str, Any]], seat_type: str) -> int:
+    """该席位类型在续费时的目标数量（renewal_requested ?? paid），与官方 UI 一致。"""
+    for item in capacity or []:
+        if item.get("type") == seat_type:
+            val = item.get("renewal_requested")
+            if val is None:
+                val = item.get("paid")
+            try:
+                return max(0, int(val or 0))
+            except (TypeError, ValueError):
+                return 0
+    return 0
+
+
+def premium_seat_cost(api: TeamAPI) -> dict[str, Any]:
+    """查询「新增 1 个高级席位（prolite）」的费用预览。只读，不提交任何变更。
+
+    协议证据（admin console chunk 831255/294630）：
+      POST /subscriptions/update/preview
+      body: {account_id, updated_seat_quantities: [{seat_type, quantity} ...]}
+      quantity 为该类型续费时的目标总数；请求需同时带上 default（保持现状）和 prolite（+1），
+      否则 422 "The seat change does not match this workspace plan"。
+    """
+    sub = api.subscription()
+    capacity = sub.get("seat_capacity") or []
+    cur_standard = _renewal_count(capacity, "default")
+    cur_premium = _renewal_count(capacity, "prolite")
+    quantities = [
+        {"seat_type": "default", "quantity": cur_standard},
+        {"seat_type": "prolite", "quantity": cur_premium + 1},
+    ]
+    preview = api.preview_seat_update(quantities)
+
+    currency = str(preview.get("currency") or "usd").upper()
+    minor = currency_minor_unit(currency)
+    divisor = 10 ** minor
+
+    def money(raw: Any) -> Optional[float]:
+        try:
+            return round(int(raw) / divisor, minor)
+        except (TypeError, ValueError):
+            return None
+
+    amount_due = preview.get("amount_due") or {}
+    proposed = preview.get("proposed_recurring") or {}
+    line_items = proposed.get("line_items") or []
+    premium_item = next((it for it in line_items if it.get("seat_type") == "prolite"), {})
+    standard_item = next((it for it in line_items if it.get("seat_type") == "default"), {})
+
+    return {
+        "currency": currency,
+        "minor_unit": minor,
+        # 立即应付（按当前计费周期剩余时间比例折算）
+        "amount_due": money(amount_due.get("amount")),
+        "amount_due_excluding_tax": money(amount_due.get("amount_excluding_tax")),
+        "tax_amount": money(amount_due.get("tax_amount")),
+        # 高级席位单价（每席每计费周期，续费价）
+        "premium_unit_amount": money(premium_item.get("unit_amount")),
+        "price_interval": proposed.get("price_interval") or (preview.get("current_recurring") or {}).get("price_interval") or "",
+        "renewal_date": sub.get("renews_at") or (sub.get("entitlement") or {}).get("renews_at") or "",
+        "active_until": sub.get("active_until") or "",
+        "change_effective_at": preview.get("change_effective_at") or "",
+        # 现状与目标
+        "current_premium_seats": cur_premium,
+        "target_premium_seats": cur_premium + 1,
+        "current_standard_seats": cur_standard,
+        "has_payment_method": bool(preview.get("default_payment_method")),
+        # 调试用原始量（minor units）
+        "raw": {
+            "amount_due_minor": amount_due.get("amount"),
+            "premium_unit_minor": premium_item.get("unit_amount"),
+            "standard_unit_minor": standard_item.get("unit_amount"),
+        },
+    }
 
 
 scheduler = TeamScheduler()

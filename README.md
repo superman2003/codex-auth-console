@@ -76,6 +76,7 @@ python app.py --port 8787
 | 踢出成员 | `DELETE /accounts/{ws}/users/{user_id}` |
 | 席位统计 | `GET /accounts/{ws}/users/seat_type_counts` |
 | 订阅/席位容量 | `GET /subscriptions?account_id={ws}` |
+| 高级席位费用预览 | `POST /subscriptions/update/preview`（`updated_seat_quantities`，只读不提交） |
 
 `seat_type` 取值：`prolite`=高级席位(Premium，默认) / `default`=标准席位 / `usage_based`=按量 / `automation`；席位容量见 `GET admin.openai.com/api/workspaces/{ws}/billing/premium-seat-capacity`（`seat_capacity[].type`），`prolite.paid` 为已购高级席位数。
 
@@ -83,6 +84,8 @@ python app.py --port 8787
 账号 token 过期时会用 refresh_token 自动刷新。
 
 ### 导入母号（Cookie / access_token）
+
+**高级席位价格查询**：Team 控制台工具栏「高级席位价格」按钮调用 `/api/team/{cid}/premium-seat-cost`，实时返回新增 1 个 prolite 席位的费用预览 —— 立即应付金额（按当前计费周期剩余时间 prorate）、高级席位单价/计费周期、币种、续费时间。协议上 `updated_seat_quantities` 必须同时携带 `default`（保持现值）与 `prolite`（+1）两类目标总数，否则 422；该接口纯预览，不产生订阅变更。
 
 「Team 控制台 → 导入母号」支持两种方式，导入后页面直接显示该母号的成员/邀请/席位，便于管理：
 
