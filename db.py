@@ -149,6 +149,7 @@ def _migrate(c: sqlite3.Connection) -> None:
         ("proxy", "ALTER TABLE team_configs ADD COLUMN proxy TEXT NOT NULL DEFAULT ''"),
         ("sub2api_group_id", "ALTER TABLE team_configs ADD COLUMN sub2api_group_id INTEGER NOT NULL DEFAULT 0"),
         ("sub2api_group_name", "ALTER TABLE team_configs ADD COLUMN sub2api_group_name TEXT NOT NULL DEFAULT ''"),
+        ("auto_push", "ALTER TABLE team_configs ADD COLUMN auto_push INTEGER NOT NULL DEFAULT 0"),
     ):
         if col not in tcols:
             c.execute(ddl)
@@ -338,7 +339,7 @@ def list_jobs(limit: int = 100) -> list[dict[str, Any]]:
 _TEAM_CONFIG_FIELDS = {
     "name", "owner_account_id", "token_override", "token_exp", "cookie", "workspace_id", "role",
     "seat_type", "seat_ttl_seconds", "auto_refill", "seat_limit", "ttl_from_accept", "enabled",
-    "last_run_at", "last_error", "auto_pipeline", "proxy", "sub2api_group_id", "sub2api_group_name",
+    "last_run_at", "last_error", "auto_pipeline", "auto_push", "proxy", "sub2api_group_id", "sub2api_group_name",
 }
 
 

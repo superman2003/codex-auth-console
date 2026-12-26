@@ -139,6 +139,15 @@ def _group_ids_for_email(email: str) -> list[int]:
     return gids
 
 
+def auto_push_allowed(email: str) -> bool:
+    """该邮箱所属席位所在的配置里，是否有开启「自动推送」的（拿 token 与推送解耦的总开关）。"""
+    email = (email or "").strip().lower()
+    for cfg in db.team_list_configs():
+        if int(cfg.get("auto_push") or 0) and db.team_find_seat(int(cfg["id"]), email):
+            return True
+    return False
+
+
 def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
     """把单个账号推到它所属配置的分组。无配置/无分组/无 token 则跳过。返回结果或 None。"""
     if not configured():

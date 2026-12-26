@@ -310,8 +310,9 @@ input, textarea, select { caret-color: var(--color-accent); }
         <label class="chk-label"><input type="checkbox" id="t-fromaccept" checked> TTL 从接受开始</label>
         <label class="chk-label"><input type="checkbox" id="t-enabled" checked> 启用调度</label>
         <label class="chk-label" title="总开关：任何途径邀请成功后都自动登录子号接受邀请、重登团队空间出 token 并推送 sub2api。默认关 —— 只邀请不授权"><input type="checkbox" id="t-autopipe"> 自动接受+授权+推送</label>
-        <div class="field" style="flex:0 0 190px"><label>sub2api 分组（自动推送）</label>
-          <select id="t-s2group"><option value="">不推送</option></select></div>
+        <div class="field" style="flex:0 0 190px"><label>sub2api 分组</label>
+          <select id="t-s2group"><option value="">未选择</option></select></div>
+        <label class="chk-label" title="总开关：pipeline 拿到 token / 401 复活后自动推送到所选分组。默认关 —— 拿 token 和推送解耦，可随时手动推"><input type="checkbox" id="t-autopush"> 自动推送 sub2api</label>
         <button class="btn" id="team-save" type="button">保存</button>
       </div>
       <details style="margin-top:10px"><summary>高级：手动 access_token（调试用）</summary>
@@ -767,6 +768,7 @@ function fillTeamForm(cfg) {
   $("#t-fromaccept").checked = cfg ? !!cfg.ttl_from_accept : true;
   $("#t-enabled").checked = cfg ? !!cfg.enabled : true;
   $("#t-autopipe").checked = cfg ? !!cfg.auto_pipeline : false;
+  $("#t-autopush").checked = cfg ? !!cfg.auto_push : false;
   $("#t-token").value = "";
 }
 
@@ -804,7 +806,7 @@ $("#team-save").onclick = async () => {
     workspace_id: $("#t-ws").value.trim(), role: $("#t-role").value, seat_type: $("#t-seat").value,
     seat_ttl_seconds: Math.max(0, Math.round(ttlH * 3600)), seat_limit: +$("#t-limit").value || 0,
     auto_refill: $("#t-refill").checked, ttl_from_accept: $("#t-fromaccept").checked, enabled: $("#t-enabled").checked,
-    auto_pipeline: $("#t-autopipe").checked,
+    auto_pipeline: $("#t-autopipe").checked, auto_push: $("#t-autopush").checked,
     sub2api_group_id: +$("#t-s2group").value || 0,
     sub2api_group_name: (S2_GROUPS.find(g => g.id === +$("#t-s2group").value) || {}).name || "",
   };
@@ -1103,6 +1105,7 @@ async function loadTeamSeats() {
         ${["invited","active"].includes(x.status) ? `<button class="btn sm" onclick="teamScheduleKick(${jsq(x.email)})">改踢出时间</button>
         <button class="btn danger sm" onclick="teamRemoveNow(${jsq(x.email)})">立即踢出</button>` : ""}
         ${["invited","active"].includes(x.status) && x.pipeline_status !== "success" ? `<button class="btn ghost sm" onclick="teamPipeline(${jsq(x.email)})">授权入团</button>` : ""}
+        ${x.pipeline_status === "success" ? `<button class="btn ghost sm" onclick="teamPushOne(${jsq(x.email)})">推送</button>` : ""}
         ${x.status === "queued" ? `<button class="btn ghost sm" onclick="teamQueueAgain(${jsq(x.email)})">立即补位</button>` : ""}
         <button class="btn ghost sm" onclick="teamDeleteSeat(${x.id})">删除</button>
       </div></td></tr>`;
@@ -1137,6 +1140,13 @@ window.teamDeleteSeat = async (sid) => {
   if (!confirm("只删除本地席位记录，不影响团队成员。继续？")) return;
   try { await api(`/api/team/${currentTeamId}/seats/${sid}`, { method: "DELETE" }); loadTeamSeats(); }
   catch (e) { toast("失败: " + e.message); }
+};
+window.teamPushOne = async (email) => {
+  try {
+    const r = await api(`/api/team/${currentTeamId}/sub2api-push`, { method: "POST", body: JSON.stringify({ emails: [email] }) });
+    toast(r.pushed ? `已推送 ${email}` : `未推送（skipped=${r.skipped}）${(r.failed||[])[0]||""}`, 3500);
+    await loadTeamLogs();
+  } catch (e) { toast("推送失败: " + e.message, 4000); }
 };
 window.teamQueueAgain = async (email) => {
   try {

@@ -89,6 +89,8 @@ python app.py --port 8787
 
 **强制代理（fail-closed）**：全局默认代理存服务端 `settings.default_proxy`（控制台「代理设置 → 设为默认」持久化）。所有对外请求（账号授权、测活、pipeline、母号邀请/踢人、智商测试）都经 `resolve_account_spec` 解析：账号显式 spec → 全局默认（按账号邮箱派生固定 sid，每号稳定独立 IP）→ 都没有则**拒绝执行绝不直连**。`ProxyLease(strict=True)` 下 auto 探测失败或显式 direct 都会抛错。
 
+**拿 token / 推送解耦**：pipeline 拿到 token 后默认不推送 sub2api。配置里「自动推送 sub2api」总开关（默认关）控制 pipeline 完成、401 复活（refresh/重授权）后的自动推送；席位行「推送」按钮和 `POST /api/team/{cid}/sub2api-push`（可带 emails 过滤）手动推送不受开关限制。
+
 **邀请/授权解耦**：默认只邀请 —— 不接受、不拿 token、不推送。三个层级的「指定」方式：① 每车总开关「自动接受+授权+推送」（默认关）——任何途径（手动/定时/补位）邀请成功都自动跑 pipeline；② 邀请框旁「这批自动授权+推送」单次指定，不改动总开关；③ 席位行「授权入团」手动补跑单个。队列轮换补位跟随总开关。
 
 **TTL 从拿到 token 起算（默认 5 小时）**：pipeline 写入团队 token 的时刻启动席位倒计时（`kick_at = token 时间 + TTL`），调度器不再用接受时间覆盖 pipeline 成功席位的到期时间。买家可用时长以 token 实际到手为准。新配置默认 18000s（5h）。

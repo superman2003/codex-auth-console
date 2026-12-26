@@ -173,7 +173,8 @@ class JobManager:
             db.update_job(job_id, proxy_desc=lease_desc, proxy_ip=ip)
             try:
                 import sub2api
-                sub2api.push_account(acc["email"], reason="重新授权成功")
+                if sub2api.auto_push_allowed(acc["email"]):
+                    sub2api.push_account(acc["email"], reason="重新授权成功")
             except Exception:  # noqa: BLE001
                 pass
             return res
@@ -196,7 +197,8 @@ class JobManager:
                           expires_at=int(exp), status="success", error="")
         try:
             import sub2api
-            sub2api.push_account(acc["email"], reason="token 刷新")
+            if sub2api.auto_push_allowed(acc["email"]):
+                sub2api.push_account(acc["email"], reason="token 刷新")
         except Exception:  # noqa: BLE001
             pass
         return data

@@ -276,9 +276,13 @@ def api_team_sub2api_push(cid: int):
     gid = int(cfg.get("sub2api_group_id") or 0)
     if not gid:
         return err(400, "本车未配置 sub2api 分组")
+    b = request.get_json(silent=True) or {}
+    only = {str(e).strip().lower() for e in (b.get("emails") or []) if str(e).strip()}
     pushed, skipped, failed = 0, 0, []
     for seat in db.team_list_seats(cid):
         if seat["status"] not in ("invited", "active"):
+            continue
+        if only and seat["email"].strip().lower() not in only:
             continue
         try:
             r = sub2api.push_account(seat["email"], reason="手动批量推送")
@@ -422,7 +426,8 @@ def health_check_one(acc: dict[str, Any], fix: bool = True) -> dict[str, Any]:
                                     "primary": res2.get("primary"), "secondary": res2.get("secondary")})
                         try:
                             import sub2api
-                            sub2api.push_account(acc["email"], reason="401 复活重推")
+                            if sub2api.auto_push_allowed(acc["email"]):
+                                sub2api.push_account(acc["email"], reason="401 复活重推")
                         except Exception:  # noqa: BLE001
                             pass
                         return out
@@ -539,7 +544,7 @@ def api_team_patch_config(cid: int):
     for k in ("owner_account_id", "seat_ttl_seconds", "seat_limit", "sub2api_group_id"):
         if b.get(k) is not None:
             fields[k] = int(b[k] or 0)
-    for k in ("auto_refill", "ttl_from_accept", "enabled", "auto_pipeline"):
+    for k in ("auto_refill", "ttl_from_accept", "enabled", "auto_pipeline", "auto_push"):
         if b.get(k) is not None:
             fields[k] = 1 if b[k] else 0
     db.team_update_config(cid, **fields)

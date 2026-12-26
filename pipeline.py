@@ -136,12 +136,15 @@ def run_pipeline(cfg: dict[str, Any], email: str) -> dict[str, Any]:
                     db.team_update_seat(seat["id"], kick_at=kick)
                     log(f"[4/4] 席位计时启动：{ttl/3600:.1f} 小时后到期")
         if in_team:
-            try:
-                import sub2api
-                if sub2api.push_account(email, reason="pipeline 完成"):
-                    log("[4/4] 已推送到 sub2api 分组")
-            except Exception as exc:  # noqa: BLE001
-                log(f"[4/4] sub2api 推送失败：{exc}")
+            if not cfg.get("auto_push"):
+                log("[4/4] token 已就绪（自动推送关闭，未推送 sub2api —— 可手动推送）")
+            else:
+                try:
+                    import sub2api
+                    if sub2api.push_account(email, reason="pipeline 完成"):
+                        log("[4/4] 已推送到 sub2api 分组")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"[4/4] sub2api 推送失败：{exc}")
         return {"ok": in_team, "email": email, "plan_type": u.get("plan_type", ""), "workspace_id": ws_now}
 
 
