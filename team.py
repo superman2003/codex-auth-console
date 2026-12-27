@@ -494,7 +494,7 @@ class TeamScheduler:
     def _tick_with(self, cfg: dict[str, Any], api: TeamAPI) -> None:
         cfg_id = cfg["id"]
         now = int(time.time())
-        ttl = int(cfg.get("seat_ttl_seconds") or 18000)
+        ttl = int(cfg.get("seat_ttl_seconds") or 86400)
         seats = db.team_list_seats(cfg_id)
         try:
             users = api.all_users()
@@ -541,10 +541,22 @@ class TeamScheduler:
                                         invite_at=seat["invite_at"] or now,
                                         kick_at=seat["kick_at"] or (now + ttl))
             else:
-                if seat["status"] == "invited":
-                    # 邀请已被撤销/过期
-                    db.team_update_seat(seat["id"], status="canceled", note=seat["note"] or "邀请已失效")
-                    db.team_log(cfg_id, "canceled", email, "邀请已失效（不在 pending 列表中）")
+                # 既不在成员列表也不在 pending 邀请列表。
+                # 注意：接受邀请后成员资料同步有延迟，email 可能暂时为 null 导致按邮箱匹配不到，
+                # 此时邀请已从 pending 消失 —— 不能一律视为邀请失效。
+                pst = seat.get("pipeline_status") or ""
+                if seat["status"] == "invited" and pst == "success":
+                    # pipeline 已成功且邀请消失 = 已被接受为成员（资料未同步），直接转正
+                    db.team_update_seat(seat["id"], status="active", note=seat["note"] or "已接受")
+                    db.team_log(cfg_id, "sync", email, "邀请已消耗+pipeline成功，视为已接受（成员资料同步延迟）")
+                elif seat["status"] == "invited" and pst == "running":
+                    pass  # pipeline 进行中，不做任何判定
+                elif seat["status"] == "invited":
+                    # 宽限期：邀请发出 30 分钟内不判失效（覆盖资料同步延迟窗口）
+                    age = now - int(seat.get("invite_at") or seat.get("created_at") or now)
+                    if age > 1800:
+                        db.team_update_seat(seat["id"], status="canceled", note=seat["note"] or "邀请已失效")
+                        db.team_log(cfg_id, "canceled", email, "邀请已失效（不在 pending 列表中）")
 
         # 重新读取，进入执行阶段
         seats = db.team_list_seats(cfg_id)

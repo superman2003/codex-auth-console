@@ -337,18 +337,65 @@ def api_account_refresh(account_id: int):
     return jsonify({"ok": True, "tokens": data})
 
 
+def _sub2api_backup_entry(acc: dict[str, Any], now: int) -> dict[str, Any]:
+    """单个账号 → sub2api 整包备份格式的 account 对象（与官方导出逐字段一致）。"""
+    import datetime
+    em = (acc.get("email") or "").strip().lower()
+    exp_at = int(acc.get("expires_at") or 0)
+    exp_in = max(0, exp_at - now)
+    exp_iso = datetime.datetime.utcfromtimestamp(exp_at).strftime("%Y-%m-%dT%H:%M:%S.000Z") if exp_at else ""
+    email_key = em.replace("@", "_").replace(".", "_")
+    ws = acc.get("chatgpt_account_id") or ""
+    return {
+        "name": em, "platform": "openai", "type": "oauth",
+        "account": em, "email": em,
+        "account_id": ws,
+        "expires_at": 0,
+        "auto_pause_on_expired": False,
+        "concurrency": 10, "priority": 1,
+        "credentials": {
+            "access_token": acc.get("access_token", ""),
+            "refresh_token": acc.get("refresh_token", ""),
+            "id_token": acc.get("id_token", ""),
+            "chatgpt_account_id": ws,
+            "chatgpt_user_id": acc.get("chatgpt_user_id", ""),
+            "email": em,
+            "expires_at": exp_iso,
+            "expires_in": exp_in,
+            "organization_id": acc.get("organization_id", ""),
+            "plan_type": acc.get("plan_type", ""),
+        },
+        "extra": {"email": em, "email_key": email_key, "name": em, "source": "cpa-import"},
+        "provider": "codex", "region": "global",
+        "tags": ["imported", "codex"],
+        "meta": {"source": "cpa-import", "email": em, "accountId": ws, "expiresAt": exp_iso},
+    }
+
+
+def _sub2api_backup_payload(accounts: list[dict[str, Any]]) -> dict[str, Any]:
+    import datetime
+    return {
+        "exported_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+        "proxies": [],
+        "accounts": accounts,
+    }
+
+
 @app.get("/api/export")
 def api_export():
+    import datetime
     wanted = {int(x) for x in (request.args.get("ids") or "").split(",") if x.strip().isdigit()}
+    now = int(time.time())
     out = []
     for a in db.list_accounts():
         if wanted and a["id"] not in wanted:
             continue
         if not a.get("access_token"):
             continue
-        out.append(_export_for(a))
-    resp = jsonify(out)
-    resp.headers["Content-Disposition"] = 'attachment; filename="codex_tokens.json"'
+        out.append(_sub2api_backup_entry(a, now))
+    resp = jsonify(_sub2api_backup_payload(out))
+    fname = "sub2api-" + datetime.datetime.now().strftime("%Y%m%d%H%M%S") + ".json"
+    resp.headers["Content-Disposition"] = f'attachment; filename="{fname}"'
     return resp
 
 
@@ -582,7 +629,7 @@ def api_team_import():
         "token_override": fields["token_override"], "token_exp": fields["token_exp"],
         "cookie": fields["cookie"], "workspace_id": fields["workspace_id"],
         "role": (b.get("role") or "standard-user"), "seat_type": (b.get("seat_type") or "prolite"),
-        "seat_ttl_seconds": int(b.get("seat_ttl_seconds") or 18000),
+        "seat_ttl_seconds": int(b.get("seat_ttl_seconds") or 86400),
         "auto_refill": b.get("auto_refill", True), "seat_limit": int(b.get("seat_limit") or 1),
         "ttl_from_accept": b.get("ttl_from_accept", True), "enabled": True,
     }
@@ -949,6 +996,60 @@ def api_team_fp_latest(cid: int):
     if not db.team_get_config(cid):
         return err(404, "配置不存在")
     return jsonify({"latest": db.fp_latest(cid), "history": db.fp_history(cid)})
+
+
+@app.get("/api/team/<int:cid>/export-seats")
+def api_team_export_seats(cid: int):
+    """导出高级席位 token —— sub2api 整包备份格式（proxies/accounts 结构），可直接导入 sub2api。"""
+    import datetime
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    try:
+        api = team_mod.build_api(cfg)
+    except (team_mod.TeamError, RuntimeError) as exc:
+        return err(400, str(exc))
+    try:
+        members = [u for u in api.all_users() if (u.get("seat_type") or "") == "prolite"]
+    finally:
+        team_mod.close_api(api)
+    now = int(time.time())
+    accounts = []
+    skipped = []
+    all_accs = db.list_accounts()
+    included_ids = set()
+    for u in members:
+        em = (u.get("email") or "").strip().lower()
+        acc = next((a for a in all_accs if a["email"].strip().lower() == em), None)
+        if not acc or not acc.get("access_token"):
+            skipped.append(em)
+            continue
+        included_ids.add(acc["id"])
+        accounts.append(_sub2api_backup_entry(acc, now))
+    # 兜底：成员列表里 email 为 null 的席位（接受后未同步）——
+    # 凡是 token 绑在本团队 workspace 的账号都应导出
+    ws_full = (cfg.get("workspace_id") or "").strip()
+    live_seat_emails = {
+        (s.get("email") or "").strip().lower()
+        for s in db.team_list_seats(cid)
+        if s.get("status") in ("active", "invited")
+    }
+    if ws_full:
+        for acc in all_accs:
+            if acc["id"] in included_ids or not acc.get("access_token"):
+                continue
+            if acc["email"].strip().lower() not in live_seat_emails:
+                continue
+            if (acc.get("chatgpt_account_id") or "").startswith(ws_full[:13]):
+                included_ids.add(acc["id"])
+                accounts.append(_sub2api_backup_entry(acc, now))
+    payload = _sub2api_backup_payload(accounts)
+    fname = "sub2api-" + datetime.datetime.now().strftime("%Y%m%d%H%M%S") + ".json"
+    resp = jsonify(payload)
+    resp.headers["Content-Disposition"] = f'attachment; filename="{fname}"'
+    if skipped:
+        db.team_log(cid, "export", "", f"导出席位 token {len(accounts)} 个，跳过无 token {len(skipped)} 个")
+    return resp
 
 
 @app.get("/api/team/<int:cid>/seats")

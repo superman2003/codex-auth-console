@@ -293,6 +293,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <select id="team-iq-acc" style="width:170px" title="智商抽测账号"><option value="">随机抽测</option></select>
         <button class="btn ghost sm" id="team-iq" type="button" title="鹈鹕图(能力) + 数字指纹(掉包) 双项并行">测本车智商</button>
         <button class="btn ghost sm" id="team-batch" type="button" title="全车所有成员号并发检测：每号鹈鹕+指纹双项">全车批量检测</button>
+        <button class="btn ghost sm" id="team-export" type="button" title="导出高级席位 token（sub2api 整包备份格式）">导出席位token</button>
         <button class="btn ghost sm" id="team-run" type="button">立即执行一次</button>
         <button class="btn ghost sm" id="team-new" type="button">新建配置</button>
         <button class="btn danger sm" id="team-del" type="button">删除配置</button>
@@ -1146,6 +1147,12 @@ $("#team-batch").onclick = async () => {
   }
 };
 
+$("#team-export").onclick = () => {
+  if (!currentTeamId) { toast("先选择团队配置", "error"); return; }
+  window.open(`/api/team/${currentTeamId}/export-seats`, "_blank");
+  toast("导出中 —— 浏览器会自动下载 sub2api-*.json");
+};
+
 $("#team-import").onclick = () => {
   openModal(`<h3>导入母号（Cookie / access_token）</h3>
     <div class="muted" style="font-size:12px;line-height:1.7;margin-bottom:10px">
@@ -1288,7 +1295,7 @@ window.teamShowIQ = async (email) => {
 
 window.teamScheduleKick = async (email) => {
   const cfg = teamCfgById(currentTeamId) || {};
-  const defH = ((cfg.seat_ttl_seconds || 18000) / 3600).toFixed(2);
+  const defH = ((cfg.seat_ttl_seconds || 86400) / 3600).toFixed(2);
   const v = prompt(`「${email}」多久后踢出（小时）？`, defH);
   if (v === null) return;
   const h = parseFloat(v);
