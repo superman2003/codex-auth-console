@@ -33,10 +33,21 @@ class MailError(Exception):
     pass
 
 
+def _direct_session() -> requests.Session:
+    """接码请求强制直连：trust_env=False 忽略系统代理/环境变量代理。
+
+    macOS/Windows 上 requests 会自动读取系统代理设置，一旦走了 VPN/代理出口，
+    接码服务端可能按来源 IP 拦截（403）。接码服务是自有基础设施，无需代理。
+    """
+    s = requests.Session()
+    s.trust_env = False
+    return s
+
+
 def fetch_messages(email: str, timeout: float = 20.0) -> list[dict[str, Any]]:
     """拉取邮箱邮件列表（新到旧排序）。"""
     try:
-        resp = requests.post(
+        resp = _direct_session().post(
             CLOUDMAIL_URL,
             headers={"Authorization": f"Bearer {CLOUDMAIL_TOKEN}", "Content-Type": "application/json"},
             json={"email": email.strip()}, timeout=timeout,
