@@ -685,10 +685,14 @@ def api_team_snapshot(cid: int):
         api = team_mod.build_api(cfg)
     except team_mod.TeamError as exc:
         return err(400, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return err(502, f"构建团队连接失败: {type(exc).__name__}: {exc}")
     try:
         snap = api.snapshot()
     except team_mod.TeamError as exc:
         return err(400, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return err(502, f"snapshot 异常: {type(exc).__name__}: {exc}")
     finally:
         team_mod.close_api(api)
     return jsonify({

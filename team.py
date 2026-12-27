@@ -286,7 +286,10 @@ def _decode_jwt(token: str) -> dict[str, Any]:
 
 
 def token_info(token: str) -> dict[str, Any]:
-    c = _decode_jwt(token)
+    try:
+        c = _decode_jwt(token)
+    except Exception:  # noqa: BLE001
+        c = {}
     auth = c.get("https://api.openai.com/auth") or {}
     prof = c.get("https://api.openai.com/profile") or {}
     return {
