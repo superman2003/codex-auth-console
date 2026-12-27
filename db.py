@@ -168,9 +168,12 @@ def _migrate(c: sqlite3.Connection) -> None:
         ("sub2api_group_id", "ALTER TABLE team_configs ADD COLUMN sub2api_group_id INTEGER NOT NULL DEFAULT 0"),
         ("sub2api_group_name", "ALTER TABLE team_configs ADD COLUMN sub2api_group_name TEXT NOT NULL DEFAULT ''"),
         ("auto_push", "ALTER TABLE team_configs ADD COLUMN auto_push INTEGER NOT NULL DEFAULT 0"),
+        ("sub2api_group_ids", "ALTER TABLE team_configs ADD COLUMN sub2api_group_ids TEXT NOT NULL DEFAULT ''"),
     ):
         if col not in tcols:
             c.execute(ddl)
+    c.execute("UPDATE team_configs SET sub2api_group_ids = CAST(sub2api_group_id AS TEXT)"
+              " WHERE sub2api_group_id != 0 AND sub2api_group_ids = ''")
     scols = {r[1] for r in c.execute("PRAGMA table_info(team_seats)").fetchall()}
     if "pipeline_status" not in scols:
         c.execute("ALTER TABLE team_seats ADD COLUMN pipeline_status TEXT NOT NULL DEFAULT ''")
@@ -440,7 +443,21 @@ _TEAM_CONFIG_FIELDS = {
     "name", "owner_account_id", "token_override", "token_exp", "cookie", "workspace_id", "role",
     "seat_type", "seat_ttl_seconds", "auto_refill", "seat_limit", "ttl_from_accept", "enabled",
     "last_run_at", "last_error", "auto_pipeline", "auto_push", "proxy", "sub2api_group_id", "sub2api_group_name",
+    "sub2api_group_ids",
 }
+
+
+def norm_group_ids(value: Any) -> str:
+    """分组多选归一化为逗号分隔字符串。接受 list/int/str。"""
+    if isinstance(value, (list, tuple)):
+        parts = [str(int(x)) for x in value if str(x).strip().lstrip("-").isdigit() and int(x) > 0]
+    else:
+        parts = [p.strip() for p in str(value or "").split(",") if p.strip().isdigit() and int(p.strip()) > 0]
+    seen: list[str] = []
+    for x in parts:
+        if x not in seen:
+            seen.append(x)
+    return ",".join(seen)
 
 
 def team_add_config(data: dict[str, Any]) -> int:
@@ -448,8 +465,8 @@ def team_add_config(data: dict[str, Any]) -> int:
         c = conn()
         cur = c.execute(
             "INSERT INTO team_configs(name,owner_account_id,token_override,token_exp,cookie,workspace_id,role,seat_type,"
-            "seat_ttl_seconds,auto_refill,seat_limit,ttl_from_accept,enabled,proxy,sub2api_group_id,sub2api_group_name,created_at,updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "seat_ttl_seconds,auto_refill,seat_limit,ttl_from_accept,enabled,proxy,sub2api_group_id,sub2api_group_name,sub2api_group_ids,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 (data.get("name") or "").strip(),
                 int(data.get("owner_account_id") or 0),
@@ -467,6 +484,7 @@ def team_add_config(data: dict[str, Any]) -> int:
                 (data.get("proxy") or "").strip(),
                 int(data.get("sub2api_group_id") or 0),
                 (data.get("sub2api_group_name") or "").strip(),
+                norm_group_ids(data.get("sub2api_group_ids") or data.get("sub2api_group_id") or ""),
                 now(), now(),
             ),
         )

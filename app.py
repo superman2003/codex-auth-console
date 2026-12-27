@@ -274,8 +274,8 @@ def api_team_sub2api_push(cid: int):
     cfg = db.team_get_config(cid)
     if not cfg:
         return err(404, "配置不存在")
-    gid = int(cfg.get("sub2api_group_id") or 0)
-    if not gid:
+    import sub2api as _s2
+    if not _s2.cfg_group_ids(cfg):
         return err(400, "本车未配置 sub2api 分组")
     b = request.get_json(silent=True) or {}
     only = {str(e).strip().lower() for e in (b.get("emails") or []) if str(e).strip()}
@@ -595,6 +595,8 @@ def api_team_patch_config(cid: int):
     for k in ("auto_refill", "ttl_from_accept", "enabled", "auto_pipeline", "auto_push"):
         if b.get(k) is not None:
             fields[k] = 1 if b[k] else 0
+    if b.get("sub2api_group_ids") is not None:
+        fields["sub2api_group_ids"] = db.norm_group_ids(b.get("sub2api_group_ids"))
     db.team_update_config(cid, **fields)
     return jsonify({"ok": True})
 

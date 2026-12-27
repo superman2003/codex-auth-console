@@ -82,6 +82,7 @@ def import_sessions(exports: list[dict[str, Any]], group_ids: list[int],
     body = {
         "contents": [json.dumps(e, ensure_ascii=False) for e in exports],
         "update_existing": bool(update_existing),
+        "priority": 1,
     }
     if group_ids:
         body["group_ids"] = [int(g) for g in group_ids]
@@ -126,16 +127,33 @@ def _export_for_account(acc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def cfg_group_ids(cfg: dict) -> list[int]:
+    """配置的分组 id 列表：优先读多选列 sub2api_group_ids（逗号分隔），兼容旧单选列。"""
+    raw = (cfg.get("sub2api_group_ids") or "").strip()
+    if raw:
+        out = []
+        for part in raw.split(","):
+            part = part.strip()
+            if part.isdigit() and int(part) not in out:
+                out.append(int(part))
+        if out:
+            return out
+    gid = int(cfg.get("sub2api_group_id") or 0)
+    return [gid] if gid else []
+
+
 def _group_ids_for_email(email: str) -> list[int]:
-    """找该邮箱所在席位 → 配置的分组。可能跨多辆车 → 多个分组。"""
+    """找该邮箱所在席位 → 配置的分组（多选）。可能跨多辆车 → 多个分组。"""
     gids: list[int] = []
     for cfg in db.team_list_configs():
-        gid = int(cfg.get("sub2api_group_id") or 0)
-        if not gid:
+        cfg_gids = cfg_group_ids(cfg)
+        if not cfg_gids:
             continue
         seat = db.team_find_seat(int(cfg["id"]), email)
-        if seat and gid not in gids:
-            gids.append(gid)
+        if seat:
+            for gid in cfg_gids:
+                if gid not in gids:
+                    gids.append(gid)
     return gids
 
 
@@ -161,7 +179,7 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
         return None
     res = import_sessions([_export_for_account(acc)], gids)
     for cfg in db.team_list_configs():
-        if int(cfg.get("sub2api_group_id") or 0) in gids and db.team_find_seat(int(cfg["id"]), email):
+        if set(cfg_group_ids(cfg)) & set(gids) and db.team_find_seat(int(cfg["id"]), email):
             db.team_log(int(cfg["id"]), "sub2api_push", email,
                         f"已推送分组#{','.join(map(str, gids))} "
                         f"(created={res['created']} updated={res['updated']} failed={res['failed']})"

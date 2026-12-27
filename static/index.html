@@ -313,8 +313,8 @@ input, textarea, select { caret-color: var(--color-accent); }
         <label class="chk-label"><input type="checkbox" id="t-fromaccept" checked> TTL 从接受开始</label>
         <label class="chk-label"><input type="checkbox" id="t-enabled" checked> 启用调度</label>
         <label class="chk-label" title="总开关：任何途径邀请成功后都自动登录子号接受邀请、重登团队空间出 token 并推送 sub2api。默认关 —— 只邀请不授权"><input type="checkbox" id="t-autopipe"> 自动接受+授权+推送</label>
-        <div class="field" style="flex:0 0 190px"><label>sub2api 分组</label>
-          <select id="t-s2group"><option value="">未选择</option></select></div>
+        <div class="field" style="flex:0 0 190px"><label>sub2api 分组（可多选，Ctrl/⌘+点选）</label>
+          <select id="t-s2group" multiple size="3" style="min-height:54px"></select></div>
         <label class="chk-label" title="总开关：pipeline 拿到 token / 401 复活后自动推送到所选分组。默认关 —— 拿 token 和推送解耦，可随时手动推"><input type="checkbox" id="t-autopush"> 自动推送 sub2api</label>
         <button class="btn" id="team-save" type="button">保存</button>
       </div>
@@ -768,7 +768,8 @@ function fillTeamForm(cfg) {
   $("#t-seat").value = cfg ? cfg.seat_type || "prolite" : "prolite";
   $("#t-ttl").value = cfg ? (cfg.seat_ttl_seconds/3600).toFixed(2) : "5";
   $("#t-limit").value = cfg ? cfg.seat_limit : 8;
-  $("#t-s2group").value = cfg ? (cfg.sub2api_group_id || "") : "";
+  const gids = cfg ? String(cfg.sub2api_group_ids || cfg.sub2api_group_id || "").split(",").map(s => s.trim()).filter(Boolean) : [];
+  Array.from($("#t-s2group").options).forEach(o => { o.selected = gids.includes(o.value); });
   $("#t-refill").checked = cfg ? !!cfg.auto_refill : true;
   $("#t-fromaccept").checked = cfg ? !!cfg.ttl_from_accept : true;
   $("#t-enabled").checked = cfg ? !!cfg.enabled : true;
@@ -809,8 +810,8 @@ $("#team-save").onclick = async () => {
     seat_ttl_seconds: Math.max(0, Math.round(ttlH * 3600)), seat_limit: +$("#t-limit").value || 0,
     auto_refill: $("#t-refill").checked, ttl_from_accept: $("#t-fromaccept").checked, enabled: $("#t-enabled").checked,
     auto_pipeline: $("#t-autopipe").checked, auto_push: $("#t-autopush").checked,
-    sub2api_group_id: +$("#t-s2group").value || 0,
-    sub2api_group_name: (S2_GROUPS.find(g => g.id === +$("#t-s2group").value) || {}).name || "",
+    sub2api_group_ids: Array.from($("#t-s2group").selectedOptions).map(o => +o.value).filter(Boolean),
+    sub2api_group_name: Array.from($("#t-s2group").selectedOptions).map(o => (S2_GROUPS.find(g => g.id === +o.value) || {}).name || "").filter(Boolean).join(","),
   };
   const tok = $("#t-token").value.trim();
   if (tok) body.token_override = tok;
@@ -1510,10 +1511,9 @@ async function loadS2Groups(quiet) {
     const d = await api("/api/sub2api/groups");
     S2_GROUPS = d.groups || [];
     const sel = $("#t-s2group");
-    const cur = sel.value;
-    sel.innerHTML = `<option value="">不推送</option>` +
-      S2_GROUPS.map(g => `<option value="${g.id}">${esc(g.name)} (#${g.id})</option>`).join("");
-    sel.value = cur;
+    const cur = Array.from(sel.selectedOptions).map(o => o.value);
+    sel.innerHTML = S2_GROUPS.map(g => `<option value="${g.id}">${esc(g.name)} (#${g.id})</option>`).join("");
+    Array.from(sel.options).forEach(o => { o.selected = cur.includes(o.value); });
     if (!quiet) $("#s2-result").innerHTML = `<span style="color:var(--green)">连接成功</span> · ${S2_GROUPS.length} 个分组`;
   } catch (e) {
     if (!quiet) $("#s2-result").innerHTML = `<span style="color:var(--red)">连接失败: ${esc(e.message)}</span>`;
