@@ -239,6 +239,8 @@ def api_settings_get():
         "default_proxy": db.default_proxy(),
         "sub2api_url": db.get_setting("sub2api_url", ""),
         "sub2api_key_set": bool(db.get_setting("sub2api_key", "")),
+        "s2pool_watch": db.get_setting("s2pool_watch", "0") == "1",
+        "s2pool_interval": db.get_setting("s2pool_interval", "5"),
     })
 
 
@@ -251,6 +253,13 @@ def api_settings_set():
         db.set_setting("sub2api_url", (body.get("sub2api_url") or "").strip())
     if "sub2api_key" in body and body.get("sub2api_key"):
         db.set_setting("sub2api_key", (body.get("sub2api_key") or "").strip())
+    if "s2pool_watch" in body:
+        db.set_setting("s2pool_watch", "1" if body.get("s2pool_watch") else "0")
+    if "s2pool_interval" in body:
+        try:
+            db.set_setting("s2pool_interval", str(max(1, int(body.get("s2pool_interval") or 5))))
+        except (TypeError, ValueError):
+            pass
     return jsonify({"ok": True, "default_proxy": db.default_proxy(),
                     "sub2api_url": db.get_setting("sub2api_url", ""),
                     "sub2api_key_set": bool(db.get_setting("sub2api_key", ""))})
@@ -1194,6 +1203,129 @@ def api_team_clear_logs(cid: int):
     return jsonify({"ok": True})
 
 
+# ------------------------------ sub2api 号池联动守望 ------------------------------
+_pw_lock = threading.Lock()
+_pw_inflight: dict[int, int] = {}      # account_id -> job_id（重授权在飞）
+_pw_failcount: dict[int, tuple[int, int]] = {}  # account_id -> (失败次数, 最后失败ts)
+_pw_last: dict[str, Any] = {}
+
+
+def _poolwatch_cycle() -> dict[str, Any]:
+    """一轮联动：扫 sub2api error 账号 → 本地匹配 → 测活/refresh/重授权 → 推回。
+
+    收敛式设计：不追踪结果，每轮重新测活，活了自然推回去。
+    """
+    import sub2api
+    summary: dict[str, Any] = {"at": int(time.time()), "seen": 0, "pushed": 0,
+                               "reauth": 0, "inflight": 0, "skipped": 0, "errors": []}
+    try:
+        err_accs = sub2api.list_error_accounts()
+    except Exception as exc:  # noqa: BLE001
+        summary["errors"].append(f"拉取 error 账号失败: {str(exc)[:160]}")
+        return summary
+
+    local = {a["email"].strip().lower(): a for a in db.list_accounts()}
+
+    # 清理已完结的在飞任务
+    with _pw_lock:
+        done = []
+        for aid, jid in _pw_inflight.items():
+            job = db.get_job(jid)
+            if job and job.get("status") in ("success", "failed"):
+                if job.get("status") == "failed":
+                    cnt, _ = _pw_failcount.get(aid, (0, 0))
+                    _pw_failcount[aid] = (cnt + 1, int(time.time()))
+                done.append(aid)
+        for aid in done:
+            _pw_inflight.pop(aid, None)
+
+    for ea in err_accs:
+        summary["seen"] += 1
+        email = (ea.get("email") or "").strip().lower()
+        acc = local.get(email)
+        if not acc:
+            summary["skipped"] += 1
+            continue
+        aid = acc["id"]
+        with _pw_lock:
+            if aid in _pw_inflight:
+                summary["inflight"] += 1
+                continue
+            cnt, last_fail = _pw_failcount.get(aid, (0, 0))
+        # 重授权连续失败 2 次以上且 24h 内 —— 大概率封号，不再白费代理
+        if cnt >= 2 and int(time.time()) - last_fail < 86400:
+            summary["skipped"] += 1
+            continue
+        try:
+            res = health_check_one(dict(acc), fix=True)
+        except Exception as exc:  # noqa: BLE001
+            summary["errors"].append(f"{email}: {str(exc)[:120]}")
+            continue
+        state = res.get("state")
+        if state in ("alive", "refreshed"):
+            # token 好的/已复活 —— 推回 sub2api 覆盖 error 状态
+            try:
+                r = sub2api.push_account(email, reason=f"号池联动复活 ({state})")
+                if r:
+                    summary["pushed"] += 1
+                    with _pw_lock:
+                        _pw_failcount.pop(aid, None)
+                else:
+                    summary["skipped"] += 1
+            except Exception as exc:  # noqa: BLE001
+                summary["errors"].append(f"{email} 推送失败: {str(exc)[:120]}")
+        elif state == "reauth_started" and res.get("job_id"):
+            with _pw_lock:
+                _pw_inflight[aid] = int(res["job_id"])
+            summary["reauth"] += 1
+        else:
+            summary["skipped"] += 1
+    return summary
+
+
+def _poolwatch_loop() -> None:
+    global _pw_last
+    while True:
+        try:
+            interval = max(60.0, float(db.get_setting("s2pool_interval", "5") or 5) * 60)
+        except (TypeError, ValueError):
+            interval = 300.0
+        time.sleep(interval)
+        if db.get_setting("s2pool_watch", "0") != "1":
+            continue
+        try:
+            import sub2api
+            if not sub2api.configured():
+                continue
+            _pw_last = _poolwatch_cycle()
+            db.set_setting("s2pool_last", json.dumps(_pw_last, ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001
+            _pw_last = {"at": int(time.time()), "errors": [f"守望异常: {str(exc)[:160]}"]}
+
+
+@app.get("/api/sub2api/poolwatch")
+def api_poolwatch_status():
+    return jsonify({
+        "enabled": db.get_setting("s2pool_watch", "0") == "1",
+        "interval": db.get_setting("s2pool_interval", "5"),
+        "last": _pw_last or json.loads(db.get_setting("s2pool_last", "{}") or "{}"),
+        "inflight": len(_pw_inflight),
+    })
+
+
+@app.post("/api/sub2api/poolwatch/run")
+def api_poolwatch_run():
+    """手动跑一轮（同步，可能耗时几十秒）。"""
+    import sub2api
+    if not sub2api.configured():
+        return err(400, "sub2api 未配置")
+    result = _poolwatch_cycle()
+    global _pw_last
+    _pw_last = result
+    return jsonify({"ok": True, "result": result})
+
+
+threading.Thread(target=_poolwatch_loop, name="s2pool-watch", daemon=True).start()
 team_mod.scheduler.start()
 
 

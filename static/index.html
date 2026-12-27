@@ -239,6 +239,12 @@ input, textarea, select { caret-color: var(--color-accent); }
         <button class="btn" id="s2-save" type="button">保存</button>
         <button class="btn ghost" id="s2-test" type="button">测试 + 拉分组</button>
       </div>
+      <div class="row" style="margin-top:10px;align-items:center;gap:12px;flex-wrap:wrap">
+        <label class="chk-label" title="周期轮询 sub2api 里 status=error 的账号：本地有该号则自动测活/refresh/重新授权，拿到活 token 自动推回覆盖。重授权连续失败2次的号24h内不再重试（防封号白费代理）"><input type="checkbox" id="s2pool-watch"> 号池联动：自动复活 401 账号并推回</label>
+        <div class="field" style="flex:0 0 130px;margin:0"><label>轮询间隔(分钟)</label><input id="s2pool-interval" type="number" min="1" value="5" /></div>
+        <button class="btn ghost" id="s2pool-run" type="button">立即跑一轮</button>
+        <span id="s2pool-status" class="muted" style="font-size:12.5px"></span>
+      </div>
       <div id="s2-result" class="muted" style="margin-top:8px;font-size:12.5px"></div>
     </div>
 
@@ -1503,6 +1509,8 @@ async function loadS2Settings() {
     const st = await api("/api/settings");
     if (st.sub2api_url) $("#s2-url").value = st.sub2api_url;
     if (st.sub2api_key_set) $("#s2-key").placeholder = "已设置（留空不改）";
+    $("#s2pool-watch").checked = !!st.s2pool_watch;
+    $("#s2pool-interval").value = st.s2pool_interval || "5";
     if (st.sub2api_url && st.sub2api_key_set) loadS2Groups(true);
   } catch (e) {}
 }
@@ -1519,10 +1527,33 @@ async function loadS2Groups(quiet) {
     if (!quiet) $("#s2-result").innerHTML = `<span style="color:var(--red)">连接失败: ${esc(e.message)}</span>`;
   }
 }
+async function loadPoolwatchStatus() {
+  try {
+    const d = await api("/api/sub2api/poolwatch");
+    const el = $("#s2pool-status");
+    if (!d.last || !d.last.at) { el.textContent = d.enabled ? "已开启 · 尚未运行" : ""; return; }
+    const t = new Date(d.last.at * 1000).toLocaleTimeString();
+    const l = d.last;
+    el.textContent = `上轮 ${t}：扫描${l.seen||0} 推回${l.pushed||0} 重授权${l.reauth||0} 在飞${d.inflight||0} 跳过${l.skipped||0}` +
+      (l.errors && l.errors.length ? ` · 错误${l.errors.length}` : "");
+  } catch (e) {}
+}
+$("#s2pool-run").onclick = async () => {
+  $("#s2pool-status").textContent = "运行中…";
+  try {
+    const r = await api("/api/sub2api/poolwatch/run", { method: "POST", body: "{}" });
+    const l = r.result;
+    $("#s2pool-status").textContent = `完成：扫描${l.seen} 推回${l.pushed} 重授权${l.reauth} 在飞${l.inflight} 跳过${l.skipped}` +
+      (l.errors && l.errors.length ? ` · ${esc(l.errors[0])}` : "");
+  } catch (e) { $("#s2pool-status").textContent = "失败: " + e.message; }
+};
+setInterval(loadPoolwatchStatus, 30000);
+
 $("#s2-save").onclick = async () => {
   try {
     await api("/api/settings", { method: "POST", body: JSON.stringify({
-      sub2api_url: $("#s2-url").value.trim(), sub2api_key: $("#s2-key").value.trim() }) });
+      sub2api_url: $("#s2-url").value.trim(), sub2api_key: $("#s2-key").value.trim(),
+      s2pool_watch: $("#s2pool-watch").checked, s2pool_interval: +$("#s2pool-interval").value || 5 }) });
     $("#s2-result").innerHTML = `<span style="color:var(--green)">已保存</span>`;
     loadS2Groups(true);
   } catch (e) { $("#s2-result").innerHTML = `<span style="color:var(--red)">保存失败: ${esc(e.message)}</span>`; }

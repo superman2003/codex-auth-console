@@ -105,6 +105,46 @@ def import_sessions(exports: list[dict[str, Any]], group_ids: list[int],
     }
 
 
+def list_error_accounts(platform: str = "openai", page_size: int = 100,
+                        max_pages: int = 10, timeout: float = 30.0) -> list[dict[str, Any]]:
+    """拉取 sub2api 里 status=error 的账号（分页）。返回 [{id,name,status,error,platform}]。"""
+    if not configured():
+        raise Sub2APIError("sub2api 未配置")
+    out: list[dict[str, Any]] = []
+    for page in range(1, max_pages + 1):
+        resp = _session().get(f"{_base()}/api/v1/admin/accounts",
+                              headers=_headers(),
+                              params={"platform": platform, "status": "error",
+                                      "page": page, "page_size": page_size},
+                              timeout=timeout)
+        if resp.status_code != 200:
+            raise Sub2APIError(f"查询账号列表失败 HTTP {resp.status_code}: {resp.text[:200]}", resp.status_code)
+        data = resp.json()
+        if isinstance(data, dict) and isinstance(data.get("data"), (list, dict)):
+            data = data["data"]
+        items = (data.get("items") or data.get("accounts") or data.get("list")
+                 or (data if isinstance(data, list) else []))
+        if isinstance(items, dict):
+            items = list(items.values())
+        if not items:
+            break
+        for a in items:
+            if not isinstance(a, dict):
+                continue
+            creds = a.get("credentials") if isinstance(a.get("credentials"), dict) else {}
+            out.append({
+                "id": a.get("id"),
+                "name": a.get("name") or "",
+                "email": (a.get("email") or creds.get("email") or a.get("name") or "").strip().lower(),
+                "status": a.get("status") or "",
+                "error": str(a.get("error_message") or a.get("error") or a.get("last_error") or "")[:300],
+            })
+        total = int(data.get("total") or 0) if isinstance(data, dict) else 0
+        if len(items) < page_size or (total and len(out) >= total):
+            break
+    return out
+
+
 # --------------------------------------------------------------------------
 # 自动推送
 # --------------------------------------------------------------------------
