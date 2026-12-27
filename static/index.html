@@ -1226,7 +1226,18 @@ function seatName(t) {
 
 async function loadTeamSnapshot() {
   if (!currentTeamId) return;
-  const d = await api(`/api/team/${currentTeamId}/snapshot`);
+  let d;
+  try {
+    d = await api(`/api/team/${currentTeamId}/snapshot`);
+  } catch (e) {
+    const hint = /invalid|invalidated|401|token/i.test(e.message)
+      ? " —— 母号 token 已被服务端吊销，请重新「导入母号」（Cookie 或新 token）"
+      : (/payment|欠费/i.test(e.message) ? " —— 团队订阅欠费/失效" : "");
+    $("#team-members-body").innerHTML =
+      `<tr><td colspan="5" style="color:var(--red)">加载失败: ${esc(e.message)}${esc(hint)}</td></tr>`;
+    $("#team-meta").innerHTML = `<span style="color:var(--red)">snapshot 失败: ${esc(e.message)}</span>`;
+    return;
+  }
   const u = d.users || [], inv = d.invites || [], seats = d.seats || {}, sub = d.subscription || {};
   const me = d.me || {}, cfg = d.config || {};
   const meta = [];
