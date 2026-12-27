@@ -552,6 +552,10 @@ def api_team_pipeline(cid: int):
             started.append(e)
         else:
             skipped.append(e)
+    try:
+        team_mod.scheduler.wake(cid)
+    except Exception:
+        pass
     return jsonify({"ok": True, "started": started, "already_running": skipped})
 
 

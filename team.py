@@ -462,6 +462,7 @@ class TeamScheduler:
         self.interval = interval
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._next_due: dict[int, float] = {}
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -472,15 +473,40 @@ class TeamScheduler:
     def stop(self) -> None:
         self._stop.set()
 
+    # 自适应降频：活跃 15s / 闲置 300s / 出错 600s —— 降低对 OpenAI 的机器化请求指纹
+    FAST_INTERVAL = 15.0
+    SLOW_INTERVAL = 300.0
+    ERROR_INTERVAL = 600.0
+
+    def wake(self, config_id: int) -> None:
+        """外部操作（邀请/pipeline启动等）后唤醒：立即恢复快轮询。"""
+        self._next_due[config_id] = 0.0
+
+    def _interval_for(self, config_id: int) -> float:
+        cfg = db.team_get_config(config_id)
+        if not cfg:
+            return self.SLOW_INTERVAL
+        if (cfg.get("last_error") or "").strip():
+            return self.ERROR_INTERVAL
+        for s in db.team_list_seats(config_id):
+            if (s.get("pipeline_status") or "") == "running":
+                return self.FAST_INTERVAL
+        return self.SLOW_INTERVAL
+
     def _loop(self) -> None:
         while not self._stop.wait(self.interval):
+            now = time.time()
             for cfg in db.team_list_configs():
                 if not cfg.get("enabled"):
+                    continue
+                cid = int(cfg["id"])
+                if now < self._next_due.get(cid, 0.0):
                     continue
                 try:
                     self.tick(cfg)
                 except Exception as exc:  # noqa: BLE001
-                    db.team_update_config(cfg["id"], last_error=str(exc)[:300], last_run_at=db.now())
+                    db.team_update_config(cid, last_error=str(exc)[:300], last_run_at=db.now())
+                self._next_due[cid] = time.time() + self._interval_for(cid)
 
     def tick(self, cfg: dict[str, Any]) -> None:
         cfg_id = cfg["id"]
@@ -778,6 +804,10 @@ def _maybe_trigger_pipeline(cfg: dict[str, Any], email: str, force: bool = False
         import pipeline
         if pipeline.trigger(cfg, email):
             db.team_log(int(cfg["id"]), "pipeline", email, "已加入自动授权 pipeline 队列")
+            try:
+                scheduler.wake(int(cfg["id"]))
+            except Exception:  # noqa: BLE001
+                pass
     except Exception as exc:  # noqa: BLE001
         db.team_log(int(cfg["id"]), "pipeline_failed", email, f"触发失败: {exc}"[:200])
 
