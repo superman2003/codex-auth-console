@@ -240,7 +240,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <button class="btn ghost" id="s2-test" type="button">测试 + 拉分组</button>
       </div>
       <div class="row" style="margin-top:10px;align-items:center;gap:12px;flex-wrap:wrap">
-        <label class="chk-label" title="周期轮询 sub2api 里 status=error 的账号：本地有该号则自动测活/refresh/重新授权，拿到活 token 自动推回覆盖。重授权连续失败2次的号24h内不再重试（防封号白费代理）"><input type="checkbox" id="s2pool-watch"> 号池联动：自动复活 401 账号并推回</label>
+        <label class="chk-label" title="周期轮询 sub2api 里 status=error 的账号：本地有该号则直接完整重授权拿全新token链推回（不测活不refresh，本地RT零接触，避免与号池轮换竞争）。推回后2h冷却、连败2次24h熔断"><input type="checkbox" id="s2pool-watch"> 号池联动：自动复活 401 账号并推回</label>
         <div class="field" style="flex:0 0 130px;margin:0"><label>轮询间隔(分钟)</label><input id="s2pool-interval" type="number" min="1" value="5" /></div>
         <button class="btn ghost" id="s2pool-run" type="button">立即跑一轮</button>
         <span id="s2pool-status" class="muted" style="font-size:12.5px"></span>

@@ -1207,13 +1207,18 @@ def api_team_clear_logs(cid: int):
 _pw_lock = threading.Lock()
 _pw_inflight: dict[int, int] = {}      # account_id -> job_id（重授权在飞）
 _pw_failcount: dict[int, tuple[int, int]] = {}  # account_id -> (失败次数, 最后失败ts)
+_pw_cooldown: dict[int, int] = {}  # account_id -> 上次推回成功ts（2h内不重复重授权）
 _pw_last: dict[str, Any] = {}
 
 
 def _poolwatch_cycle() -> dict[str, Any]:
-    """一轮联动：扫 sub2api error 账号 → 本地匹配 → 测活/refresh/重授权 → 推回。
+    """一轮联动：扫 sub2api error 账号 → 本地匹配 → 直接完整重授权 → 成功后推回。
 
-    收敛式设计：不追踪结果，每轮重新测活，活了自然推回去。
+    设计原则（避免 RT 轮换竞争）：
+    - 不测活、不用本地 RT refresh —— 本地 RT 碰都不碰，号池是 token 链的唯一使用者
+    - 重授权产出全新独立 token 链，推回即原子替换，无轮换冲突
+    - 推回后 2 小时冷却期内不再重授权同一账号（防非 token 类 error 空转烧代理）
+    - 重授权连败 2 次 24h 熔断（防封号白费代理）
     """
     import sub2api
     summary: dict[str, Any] = {"at": int(time.time()), "seen": 0, "pushed": 0,
@@ -1225,17 +1230,30 @@ def _poolwatch_cycle() -> dict[str, Any]:
         return summary
 
     local = {a["email"].strip().lower(): a for a in db.list_accounts()}
+    now = int(time.time())
 
-    # 清理已完结的在飞任务
+    # 清理已完结的在飞任务：成功则推回，失败则计数熔断
     with _pw_lock:
         done = []
         for aid, jid in _pw_inflight.items():
             job = db.get_job(jid)
-            if job and job.get("status") in ("success", "failed"):
-                if job.get("status") == "failed":
-                    cnt, _ = _pw_failcount.get(aid, (0, 0))
-                    _pw_failcount[aid] = (cnt + 1, int(time.time()))
-                done.append(aid)
+            if not job or job.get("status") not in ("success", "failed"):
+                continue
+            done.append(aid)
+            if job.get("status") == "success":
+                acc = db.get_account(aid)
+                if acc and acc.get("access_token"):
+                    try:
+                        r = sub2api.push_account(acc["email"], reason="号池联动重授权完成")
+                        if r:
+                            summary["pushed"] += 1
+                            _pw_cooldown[aid] = now
+                            _pw_failcount.pop(aid, None)
+                    except Exception as exc:  # noqa: BLE001
+                        summary["errors"].append(f"{acc['email']} 推回失败: {str(exc)[:120]}")
+            else:
+                cnt, _ = _pw_failcount.get(aid, (0, 0))
+                _pw_failcount[aid] = (cnt + 1, now)
         for aid in done:
             _pw_inflight.pop(aid, None)
 
@@ -1252,34 +1270,26 @@ def _poolwatch_cycle() -> dict[str, Any]:
                 summary["inflight"] += 1
                 continue
             cnt, last_fail = _pw_failcount.get(aid, (0, 0))
-        # 重授权连续失败 2 次以上且 24h 内 —— 大概率封号，不再白费代理
-        if cnt >= 2 and int(time.time()) - last_fail < 86400:
+            cool = _pw_cooldown.get(aid, 0)
+        # 推回后 2h 冷却：又进 error 说明大概率不是 token 问题，别空转
+        if now - cool < 7200:
+            summary["skipped"] += 1
+            continue
+        # 连败熔断
+        if cnt >= 2 and now - last_fail < 86400:
+            summary["skipped"] += 1
+            continue
+        # 直接完整重授权 —— 不碰本地 RT
+        if not (acc.get("password") and acc.get("totp_secret")):
             summary["skipped"] += 1
             continue
         try:
-            res = health_check_one(dict(acc), fix=True)
-        except Exception as exc:  # noqa: BLE001
-            summary["errors"].append(f"{email}: {str(exc)[:120]}")
-            continue
-        state = res.get("state")
-        if state in ("alive", "refreshed"):
-            # token 好的/已复活 —— 推回 sub2api 覆盖 error 状态
-            try:
-                r = sub2api.push_account(email, reason=f"号池联动复活 ({state})")
-                if r:
-                    summary["pushed"] += 1
-                    with _pw_lock:
-                        _pw_failcount.pop(aid, None)
-                else:
-                    summary["skipped"] += 1
-            except Exception as exc:  # noqa: BLE001
-                summary["errors"].append(f"{email} 推送失败: {str(exc)[:120]}")
-        elif state == "reauth_started" and res.get("job_id"):
+            job_id = manager.submit(aid)
             with _pw_lock:
-                _pw_inflight[aid] = int(res["job_id"])
+                _pw_inflight[aid] = job_id
             summary["reauth"] += 1
-        else:
-            summary["skipped"] += 1
+        except Exception as exc:  # noqa: BLE001
+            summary["errors"].append(f"{email} 重授权提交失败: {str(exc)[:120]}")
     return summary
 
 
