@@ -1432,7 +1432,7 @@ window.teamScheduleKick = async (email) => {
   } catch (e) { toast("失败: " + e.message, 5000); }
 };
 window.teamKickPremium = async () => {
-  const cid = $("#team-configs").value;
+  const cid = currentTeamId;
   if (!cid) { toast("先选择配置"); return; }
   if (!confirm("一键踢出本团全部【高级席位 prolite】成员？owner 和标准席位不受影响，踢完本地台账同步标记。")) return;
   $("#team-kick-premium").disabled = true;
