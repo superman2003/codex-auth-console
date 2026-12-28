@@ -184,7 +184,12 @@ def reactivate_account(email: str, timeout: float = 15.0) -> bool:
         return False
     r = _session().put(f"{_base()}/api/v1/admin/accounts/{aid}", headers=_headers(),
                        json={"status": "active"}, timeout=timeout)
-    return r.status_code == 200
+    if r.status_code != 200:
+        return False
+    # error 转换会连坐 schedulable=false 且翻 active 不带回 —— 必须显式恢复调度开关
+    r2 = _session().post(f"{_base()}/api/v1/admin/accounts/{aid}/schedulable", headers=_headers(),
+                         json={"schedulable": True}, timeout=timeout)
+    return r2.status_code == 200
 
 
 # --------------------------------------------------------------------------
