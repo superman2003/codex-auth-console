@@ -1618,7 +1618,7 @@ function proxySpecFromInput() {
   let raw = $("#px-input").value.trim();
   if (!raw) return $("#px-local").value === "direct" ? "direct" : "auto";
   raw = unmaskProxy(raw, d.proxy || "");
-  if (raw.includes(":***")) return "auto"; // 未保存的掩码，无法使用
+  if (raw.includes(":***") || raw.includes(":***@")) return null; // 掩码密码不可用 —— 必须报错而不是退化直连
   return raw;
 }
 $("#px-input").addEventListener("input", () => { $("#px-input").dataset.dirty = "1"; });
@@ -1633,12 +1633,21 @@ $("#px-detect").onclick = async () => {
 };
 $("#px-test").onclick = async () => {
   const spec = proxySpecFromInput();
+  if (spec === null) {
+    $("#px-result").innerHTML = `<span style="color:var(--red)">✗ 密码是掩码 *** —— 请重新输入完整代理密码再测试（或先点「设为默认」保存一次）</span>`;
+    return;
+  }
   $("#px-result").textContent = "测试中（经本地代理转发 + 访问 ipify / auth.openai.com）…";
   try {
     const r = await api("/api/proxy/test", { method: "POST", body: JSON.stringify({ proxy: spec, rotate_sid: $("#px-rotate").checked }) });
-    $("#px-result").innerHTML = r.ok
-      ? `<span style="color:var(--green)">✓ 链路可用</span> 出口IP: <b>${esc(r.ip || "-")}</b> · OpenAI: ${r.openai_status} · 耗时 ${r.elapsed_ms}ms · 中转: ${esc(r.relay || "直连")}`
-      : `<span style="color:var(--red)">✗ 测试失败</span> ${esc(r.error || r.ip_error || r.openai_error || JSON.stringify(r))}`;
+    const wentDirect = !r.relay && spec !== "direct";
+    if (r.ok && wentDirect) {
+      $("#px-result").innerHTML = `<span style="color:var(--red)">⚠ 实际走了直连（没经过上游代理）！</span> 出口IP: <b>${esc(r.ip || "-")}</b> 是<b>本机真实IP</b> —— 此结果不代表代理链路可用。请检查代理配置或本地中转探测。`;
+    } else {
+      $("#px-result").innerHTML = r.ok
+        ? `<span style="color:var(--green)">✓ 链路可用</span> 出口IP: <b>${esc(r.ip || "-")}</b> · OpenAI: ${r.openai_status} · 耗时 ${r.elapsed_ms}ms · 中转: ${esc(r.relay || "直连")}`
+        : `<span style="color:var(--red)">✗ 测试失败</span> ${esc(r.error || r.ip_error || r.openai_error || JSON.stringify(r))}`;
+    }
   } catch (e) { $("#px-result").textContent = "测试失败: " + e.message; }
 };
 /* ---------------- sub2api ---------------- */
@@ -1713,6 +1722,10 @@ $("#px-save-default").onclick = async () => {
   const d = getDefaultProxy();
   let v = $("#px-input").value.trim();
   v = unmaskProxy(v, d.proxy || "");
+  if (v.includes(":***") || v.includes(":***@")) {
+    $("#px-result").innerHTML = `<span style="color:var(--red)">✗ 密码还是掩码 *** —— 请重新输入完整代理密码再保存（掩码存进去所有操作都会失败）</span>`;
+    return;
+  }
   setDefaultProxy({ proxy: v, rotate_sid: $("#px-rotate").checked, local: $("#px-local").value });
   try {
     await api("/api/settings", { method: "POST", body: JSON.stringify({ default_proxy: v }) });

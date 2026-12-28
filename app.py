@@ -248,7 +248,10 @@ def api_settings_get():
 def api_settings_set():
     body = request.get_json(silent=True) or {}
     if "default_proxy" in body:
-        db.set_setting("default_proxy", (body.get("default_proxy") or "").strip())
+        dp = (body.get("default_proxy") or "").strip()
+        if ":***" in dp:
+            return err(400, "代理密码是掩码 *** —— 拒绝保存（掩码入库会让所有操作鉴权失败）。请重新输入完整密码")
+        db.set_setting("default_proxy", dp)
     if "sub2api_url" in body:
         db.set_setting("sub2api_url", (body.get("sub2api_url") or "").strip())
     if "sub2api_key" in body and body.get("sub2api_key"):
