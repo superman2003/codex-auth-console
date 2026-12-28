@@ -388,8 +388,8 @@ input, textarea, select { caret-color: var(--color-accent); }
         <span id="mq-status" class="muted" style="font-size:12.5px"></span>
       </div>
       <table style="margin-top:12px;width:100%">
-        <thead><tr><th>母号</th><th>套餐</th><th>到期时间</th><th>续费时间</th><th>状态</th><th>席位</th><th>操作</th></tr></thead>
-        <tbody id="mq-body"><tr><td colspan="7" class="muted">先导入 session/token</td></tr></tbody>
+        <thead><tr><th>母号</th><th>套餐</th><th>到期时间</th><th>状态</th><th>席位</th><th>操作</th></tr></thead>
+        <tbody id="mq-body"><tr><td colspan="6" class="muted">先导入 session/token</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -537,7 +537,7 @@ function mqDaysLeft(s) {
 function mqRowHtml(x) {
   if (x.query_error || x.error) {
     return `<tr><td class="mono" style="font-size:11px"><b>${esc(x.email || "?")}</b></td>
-      <td colspan="4" style="color:var(--red)">${esc(x.query_error || x.error || "尚未查询")}</td>
+      <td colspan="3" style="color:var(--red)">${esc(x.query_error || x.error || "尚未查询")}</td>
       <td colspan="2"><div class="actions">
         <button class="btn ghost sm" onclick="mqQueryOne(${x.id})" title="重新查询">查</button>
         <button class="btn danger sm" onclick="mqDel(${x.id})">删</button>
@@ -552,7 +552,6 @@ function mqRowHtml(x) {
     <td><b>${esc(x.email || "?")}</b><div class="muted mono" style="font-size:11px">${esc(x.workspace_id || "")}</div></td>
     <td>${esc(x.plan || "-")}<div class="muted" style="font-size:11px">${esc(x.billing_period || "")}</div></td>
     <td style="color:${expColor}"><b>${mqFmtIso(x.expires_at)}</b>${days !== null ? `<div style="font-size:11px">${days < 0 ? "已过期" : "剩 " + days + " 天"}</div>` : ""}</td>
-    <td>${mqFmtIso(x.renews_at)}</td>
     <td>${state}</td>
     <td>${x.seats_in_use ?? "-"}/${x.seats_entitled ?? "-"}</td>
     <td><div class="actions">
@@ -565,7 +564,7 @@ function mqRender(rows) {
   rows = rows || [];
   $("#mq-body").innerHTML = rows.length
     ? rows.map(mqRowHtml).join("")
-    : `<tr><td colspan="7" class="muted">母号库为空，先导入</td></tr>`;
+    : `<tr><td colspan="6" class="muted">母号库为空，先导入</td></tr>`;
 }
 async function mqLoad() {
   try {

@@ -1269,7 +1269,7 @@ def _query_one_master(token: str) -> dict[str, Any]:
     row.update({
         "plan": ent.get("subscription_plan") or sub.get("plan_type") or "",
         "active": bool(ent.get("has_active_subscription")),
-        "expires_at": ent.get("expires_at") or "",
+        "expires_at": sub.get("active_until") or ent.get("expires_at") or "",
         "renews_at": ent.get("renews_at") or "",
         "cancels_at": ent.get("cancels_at") or "",
         "will_renew": bool((sub.get("last_active_subscription") or {}).get("will_renew")),
