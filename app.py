@@ -358,13 +358,11 @@ def _sub2api_backup_entry(acc: dict[str, Any], now: int) -> dict[str, Any]:
     exp_iso = datetime.datetime.utcfromtimestamp(exp_at).strftime("%Y-%m-%dT%H:%M:%S.000Z") if exp_at else ""
     email_key = em.replace("@", "_").replace(".", "_")
     ws = acc.get("chatgpt_account_id") or ""
+    local_iso = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S+08:00")
     return {
         "name": em, "platform": "openai", "type": "oauth",
-        "account": em, "email": em,
-        "account_id": ws,
-        "expires_at": 0,
         "auto_pause_on_expired": False,
-        "concurrency": 10, "priority": 1,
+        "concurrency": 10, "priority": 1, "rate_multiplier": 1,
         "credentials": {
             "access_token": acc.get("access_token", ""),
             "refresh_token": acc.get("refresh_token", ""),
@@ -377,17 +375,28 @@ def _sub2api_backup_entry(acc: dict[str, Any], now: int) -> dict[str, Any]:
             "organization_id": acc.get("organization_id", ""),
             "plan_type": acc.get("plan_type", ""),
         },
-        "extra": {"email": em, "email_key": email_key, "name": em, "source": "cpa-import"},
-        "provider": "codex", "region": "global",
-        "tags": ["imported", "codex"],
-        "meta": {"source": "cpa-import", "email": em, "accountId": ws, "expiresAt": exp_iso},
+        "extra": {
+            "codex_5h_reset_after_seconds": 0, "codex_5h_reset_at": local_iso,
+            "codex_5h_used_percent": 0, "codex_5h_window_minutes": 0,
+            "codex_7d_reset_after_seconds": 604800, "codex_7d_reset_at": local_iso,
+            "codex_7d_used_percent": 0, "codex_7d_window_minutes": 10080,
+            "codex_primary_over_secondary_percent": 0,
+            "codex_primary_reset_after_seconds": 604800, "codex_primary_used_percent": 0,
+            "codex_primary_window_minutes": 10080,
+            "codex_secondary_reset_after_seconds": 0, "codex_secondary_used_percent": 0,
+            "codex_secondary_window_minutes": 0,
+            "codex_usage_updated_at": local_iso,
+            "email": em, "email_key": email_key, "name": em,
+            "openai_long_context_billing_enabled": False,
+            "privacy_mode": "training_off", "source": "cpa-import",
+        },
     }
 
 
 def _sub2api_backup_payload(accounts: list[dict[str, Any]]) -> dict[str, Any]:
     import datetime
     return {
-        "exported_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+        "exported_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
         "proxies": [],
         "accounts": accounts,
     }
