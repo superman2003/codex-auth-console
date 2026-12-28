@@ -528,7 +528,7 @@ function mqFmtIso(s) {
   if (!s) return "-";
   const d = new Date(s);
   if (isNaN(d)) return "-";
-  return d.toLocaleString("zh-CN", { hour12: false });
+  return d.toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
 }
 function mqDaysLeft(s) {
   if (!s) return null;
