@@ -724,6 +724,9 @@ class TeamScheduler:
                 low = msg.lower()
                 if "premium" in low or "prolite" in low or "capacity" in low or "seat" in low:
                     msg = msg + "（提示：高级席位容量可能未购买/已用尽，请先在 ChatGPT 后台开通 Premium 席位）"
+                if _is_transient_invite_error(msg):
+                    db.team_log(cfg_id, "invite_retry", seat["email"], "暂时性错误，下轮自动重试: " + msg[:200])
+                    continue
                 db.team_update_seat(seat["id"], status="failed", note=msg[:300])
                 db.team_log(cfg_id, "invite_failed", seat["email"], msg[:300])
                 continue
@@ -734,6 +737,10 @@ class TeamScheduler:
                 db.team_log(cfg_id, "invite_skip", seat["email"], "已经是成员")
                 continue
             if errored or not (res.get("account_invites") or []):
+                errtxt = json.dumps(errored, ensure_ascii=False)
+                if _is_transient_invite_error(errtxt):
+                    db.team_log(cfg_id, "invite_retry", seat["email"], "暂时性错误，下轮自动重试: " + errtxt[:200])
+                    continue
                 db.team_update_seat(seat["id"], status="failed", note=json.dumps(errored)[:300])
                 db.team_log(cfg_id, "invite_failed", seat["email"], json.dumps(res)[:300])
                 continue
@@ -793,6 +800,9 @@ class TeamScheduler:
                     msg = str(exc)
                     if any(k in msg.lower() for k in ("premium", "prolite", "capacity", "seat")):
                         msg += "（提示：高级席位容量可能未购买/已用尽）"
+                    if _is_transient_invite_error(msg):
+                        db.team_log(cfg_id, "invite_retry", seat["email"], "暂时性错误，下轮自动重试: " + msg[:200])
+                        continue
                     db.team_update_seat(seat["id"], status="failed", note=msg[:300])
                     db.team_log(cfg_id, "invite_failed", seat["email"], msg[:300])
                     continue
@@ -833,6 +843,57 @@ def currency_minor_unit(currency: str) -> int:
         return 4
     return 2
 
+
+
+def kick_all_premium(cfg: dict[str, Any]) -> dict[str, Any]:
+    """一键踢出 workspace 内全部高级席位(prolite)普通成员。owner/standard 席位不动。
+    返回 {kicked: [...], failed: [{id,error}], skipped_owner: n}。"""
+    api = build_api(cfg)
+    kicked, failed = [], []
+    try:
+        users = api.all_users()
+    finally:
+        close_api(api)
+    targets = [u for u in users
+               if u.get("seat_type") == "prolite" and "owner" not in str(u.get("role") or "").lower()]
+    api = build_api(cfg)
+    try:
+        for u in targets:
+            label = u.get("email") or u.get("name") or u.get("id")
+            try:
+                api.remove_user(u["id"])
+                kicked.append(label)
+                db.team_log(int(cfg["id"]), "kick", str(label), "批量踢高级席位")
+            except TeamError as exc:
+                # 串行锁等暂时性错误：等4秒重试一次
+                if _is_transient_invite_error(str(exc)):
+                    time.sleep(4)
+                    try:
+                        api.remove_user(u["id"])
+                        kicked.append(label)
+                        db.team_log(int(cfg["id"]), "kick", str(label), "批量踢高级席位(重试成功)")
+                        continue
+                    except TeamError as exc2:
+                        failed.append({"id": label, "error": str(exc2)[:200]})
+                else:
+                    failed.append({"id": label, "error": str(exc)[:200]})
+            time.sleep(1)  # 温和串行，避免触发订阅锁
+    finally:
+        close_api(api)
+    # 本地台账同步：该配置所有 invited/active 席位标记 kicked
+    now = int(time.time())
+    for s in db.team_list_seats(int(cfg["id"])):
+        if s["status"] in ("invited", "active"):
+            db.team_update_seat(s["id"], status="kicked", kicked_at=now, note="批量踢高级席位")
+    return {"kicked": kicked, "failed": failed, "total_targets": len(targets)}
+
+
+def _is_transient_invite_error(msg: str) -> bool:
+    """OpenAI侧暂时性错误（订阅串行锁/限流/5xx）——不应判死，留给下轮调度重试。"""
+    low = (msg or "").lower()
+    keys = ["另一项订阅更新", "being processed", "try again", "rate limit", "too many",
+            "500", "502", "503", "504", "timeout", "temporarily"]
+    return any(k in low for k in keys)
 
 def _renewal_count(capacity: list[dict[str, Any]], seat_type: str) -> int:
     """该席位类型在续费时的目标数量（renewal_requested ?? paid），与官方 UI 一致。"""

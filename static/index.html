@@ -302,6 +302,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <button class="btn ghost sm" id="team-batch" type="button" title="全车所有成员号并发检测：每号鹈鹕+指纹双项">全车批量检测</button>
         <button class="btn ghost sm" id="team-export" type="button" title="导出高级席位 token（sub2api 整包备份格式）">导出席位token</button>
         <button class="btn ghost sm" id="team-run" type="button">立即执行一次</button>
+        <button class="btn danger sm" id="team-kick-premium" type="button" title="踢出本团全部高级席位(prolite)成员，owner不受影响">一键踢高级席位</button>
         <button class="btn ghost sm" id="team-new" type="button">新建配置</button>
         <button class="btn danger sm" id="team-del" type="button">删除配置</button>
       </div>
@@ -1430,6 +1431,25 @@ window.teamScheduleKick = async (email) => {
     toast(`已设置 ${h} 小时后踢出`); await loadTeamSeats(); await loadTeamSnapshot();
   } catch (e) { toast("失败: " + e.message, 5000); }
 };
+window.teamKickPremium = async () => {
+  const cid = $("#team-configs").value;
+  if (!cid) { toast("先选择配置"); return; }
+  if (!confirm("一键踢出本团全部【高级席位 prolite】成员？owner 和标准席位不受影响，踢完本地台账同步标记。")) return;
+  $("#team-kick-premium").disabled = true;
+  toast("批量踢除中…每号间隔1秒防订阅锁");
+  try {
+    const r = await api(`/api/team/${cid}/kick-premium`, { method: "POST", body: "{}" });
+    if (r.failed && r.failed.length) {
+      toast(`踢出 ${r.kicked.length} 个，失败 ${r.failed.length} 个（见日志）`);
+    } else {
+      toast(`完成：踢出 ${r.kicked.length} 个高级席位`);
+    }
+    loadTeamSnapshot();
+  } catch (e) { toast("批量踢除失败: " + e.message); }
+  finally { $("#team-kick-premium").disabled = false; }
+};
+$("#team-kick-premium").onclick = window.teamKickPremium;
+
 window.teamRemoveNow = async (email) => {
   if (!currentTeamId) return toast("请先选择配置");
   if (!confirm(`立即踢出/取消邀请「${email}」？`)) return;

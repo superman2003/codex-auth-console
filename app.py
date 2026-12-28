@@ -1116,6 +1116,20 @@ def api_team_remove(cid: int):
     return jsonify({"ok": True, "results": results})
 
 
+@app.post("/api/team/<int:cid>/kick-premium")
+def api_team_kick_premium(cid: int):
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return err(404, "配置不存在")
+    try:
+        result = team_mod.kick_all_premium(cfg)
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return err(502, f"批量踢除异常: {type(exc).__name__}: {exc}")
+    return jsonify({"ok": True, **result})
+
+
 @app.post("/api/team/<int:cid>/schedule")
 def api_team_schedule(cid: int):
     cfg = db.team_get_config(cid)
