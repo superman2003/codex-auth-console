@@ -1270,18 +1270,93 @@ def _query_one_master(token: str) -> dict[str, Any]:
 
 @app.post("/api/master/expiry")
 def api_master_expiry():
-    """批量：每行一个母号 access_token，查订阅到期时间。同步并发，纯查询不入库。"""
+    """（兼容旧端点）批量：每行一个 token/session，查订阅到期。不入库。"""
+    import team as team_mod
     body = request.get_json(silent=True) or {}
     raw = body.get("tokens") or ""
-    tokens = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    tokens = team_mod.extract_tokens_mixed(raw)
     if not tokens:
-        return err(400, "没有 token")
+        return err(400, "没提取到 token")
     if len(tokens) > 50:
         return err(400, "一次最多 50 个")
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=4) as ex:
         rows = list(ex.map(_query_one_master, tokens))
+    rows.sort(key=lambda r: (1, "") if r.get("error") or not r.get("expires_at") else (0, r["expires_at"]))
     return jsonify({"ok": True, "rows": rows})
+
+
+# ------------------------------ 母号库（累积导入 + 到期排序） ------------------------------
+@app.post("/api/masters/import")
+def api_masters_import():
+    """混合粘贴导入：自动提取全部 token 入库（按 token 去重，可多次累加）。"""
+    import team as team_mod
+    body = request.get_json(silent=True) or {}
+    text = body.get("text") or ""
+    tokens = team_mod.extract_tokens_mixed(text)
+    if not tokens:
+        return err(400, "没提取到 access token —— 检查粘贴内容")
+    added, dup = 0, 0
+    for tok in tokens:
+        info = team_mod.token_info(tok)
+        is_new, _ = db.master_add(tok, info.get("email") or "", info.get("chatgpt_account_id") or "")
+        if is_new:
+            added += 1
+        else:
+            dup += 1
+    return jsonify({"ok": True, "added": added, "duplicate": dup, "total_extracted": len(tokens)})
+
+
+@app.get("/api/masters")
+def api_masters_list():
+    rows = db.master_list()
+    for r in rows:
+        r.pop("token", None)  # 列表不回传 token
+    return jsonify({"rows": rows})
+
+
+@app.post("/api/masters/query")
+def api_masters_query():
+    """查询全部（或指定 ids）母号到期时间，结果写库缓存。并发4路。"""
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
+    all_rows = db.master_list()
+    if ids:
+        idset = {int(x) for x in ids}
+        targets = [r for r in all_rows if r["id"] in idset]
+    else:
+        targets = all_rows
+    if not targets:
+        return err(400, "母号库为空，先导入")
+
+    def _one(m):
+        row = _query_one_master(m["token"])
+        row["id"] = m["id"]
+        fields = {
+            "email": row.get("email") or m["email"],
+            "workspace_id": row.get("workspace_id") or m["workspace_id"],
+            "plan": row.get("plan", ""), "expires_at": row.get("expires_at", ""),
+            "renews_at": row.get("renews_at", ""), "cancels_at": row.get("cancels_at", ""),
+            "will_renew": 1 if row.get("will_renew") else 0,
+            "delinquent": 1 if row.get("delinquent") else 0,
+            "grace_end": row.get("grace_end", ""), "billing_period": row.get("billing_period", ""),
+            "seats_in_use": row.get("seats_in_use"), "seats_entitled": row.get("seats_entitled"),
+            "query_error": row.get("error", ""), "queried_at": int(time.time()),
+        }
+        db.master_update(m["id"], **fields)
+        return row
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        rows = list(ex.map(_one, targets))
+    rows.sort(key=lambda r: (1, "") if r.get("error") or not r.get("expires_at") else (0, r["expires_at"]))
+    return jsonify({"ok": True, "rows": rows})
+
+
+@app.delete("/api/masters/<int:mid>")
+def api_masters_delete(mid: int):
+    db.master_delete(mid)
+    return jsonify({"ok": True})
 
 
 # ------------------------------ sub2api 号池联动守望 ------------------------------

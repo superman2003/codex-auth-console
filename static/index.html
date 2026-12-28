@@ -375,16 +375,20 @@ input, textarea, select { caret-color: var(--color-accent); }
   <!-- 任务日志 -->
   <section id="tab-master" class="sheet hidden">
     <div class="blk">
-      <h3>母号到期时间查询</h3>
-      <div class="muted" style="margin-bottom:8px;font-size:12.5px">每行一个：access_token 或整段 session JSON（自动提取 accessToken）。纯查询不入库。</div>
-      <textarea id="mq-input" rows="7" placeholder="eyJhbGciOi...&#10;或者整段 session JSON：{&quot;user&quot;:{...},&quot;accessToken&quot;:&quot;eyJ...&quot;,...}" style="width:100%"></textarea>
-      <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
-        <button class="btn" id="mq-run" type="button">查询到期时间</button>
+      <h3>母号库 · 到期时间</h3>
+      <div class="muted" style="margin-bottom:8px;font-size:12.5px">
+        粘贴 session JSON 或 access_token（可混贴多个，自动提取），点「导入母号库」累积保存，随时追加。
+        列表按到期时间升序 —— 最快到期的在最上面。
+      </div>
+      <textarea id="mq-input" rows="5" placeholder="粘贴 session JSON（单个或多个）或 access_token，支持混贴" style="width:100%"></textarea>
+      <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn" id="mq-import" type="button">导入母号库</button>
+        <button class="btn ghost" id="mq-query-all" type="button">查询全部到期时间</button>
         <span id="mq-status" class="muted" style="font-size:12.5px"></span>
       </div>
       <table style="margin-top:12px;width:100%">
-        <thead><tr><th>母号</th><th>套餐</th><th>到期时间</th><th>续费时间</th><th>状态</th><th>席位</th><th>备注</th></tr></thead>
-        <tbody id="mq-body"><tr><td colspan="7" class="muted">粘贴 token 后点查询</td></tr></tbody>
+        <thead><tr><th>母号</th><th>套餐</th><th>到期时间</th><th>续费时间</th><th>状态</th><th>席位</th><th>操作</th></tr></thead>
+        <tbody id="mq-body"><tr><td colspan="7" class="muted">先导入 session/token</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -518,56 +522,97 @@ $("#btn-health-check").onclick = async () => {
   finally { btn.disabled = false; btn.textContent = "批量测活"; }
 };
 
-// ---------------- 母号到期查询 ----------------
+// ---------------- 母号库 · 到期查询 ----------------
 function mqFmtIso(s) {
   if (!s) return "-";
   const d = new Date(s);
-  if (isNaN(d)) return s;
+  if (isNaN(d)) return "-";
   return d.toLocaleString("zh-CN", { hour12: false });
 }
 function mqDaysLeft(s) {
   if (!s) return null;
   return Math.floor((new Date(s) - Date.now()) / 86400000);
 }
-$("#mq-run").onclick = async () => {
-  const tokens = $("#mq-input").value;
-  if (!tokens.trim()) { toast("先粘贴 token 或 session"); return; }
-  $("#mq-status").textContent = "查询中…（每个都要走代理打一次 OpenAI）";
-  $("#mq-run").disabled = true;
-  try {
-    const r = await api("/api/master/expiry", { method: "POST", body: JSON.stringify({ tokens }) });
-    const rows = r.rows || [];
-    $("#mq-status").textContent = `完成 ${rows.filter(x => !x.error).length}/${rows.length}`;
-    $("#mq-body").innerHTML = rows.map(x => {
-      if (x.error) return `<tr><td class="mono" style="font-size:11px">${esc(x.email || x.token_preview || "?")}</td><td colspan="6" style="color:var(--red)">${esc(x.error)}</td></tr>`;
-      const days = mqDaysLeft(x.expires_at);
-      const expColor = days === null ? "" : days < 0 ? "var(--red)" : days < 7 ? "var(--yellow)" : "var(--green)";
-      const state = x.delinquent
-        ? `<span style="color:var(--red)">欠费 · 宽限至 ${mqFmtIso(x.grace_end)}</span>`
-        : (x.active ? `<span style="color:var(--green)">正常</span>` : `<span style="color:var(--red)">无有效订阅</span>`);
-      return `<tr>
-        <td><b>${esc(x.email || "?")}</b><div class="muted mono" style="font-size:11px">${esc(x.workspace_id || "")}</div></td>
-        <td>${esc(x.plan || x.plan_type || "-")}<div class="muted" style="font-size:11px">${esc(x.billing_period || "")}</div></td>
-        <td style="color:${expColor}">${mqFmtIso(x.expires_at)}${days !== null ? `<div style="font-size:11px">${days < 0 ? "已过期" : "剩 " + days + " 天"}</div>` : ""}</td>
-        <td>${mqFmtIso(x.renews_at)}</td>
-        <td>${state}</td>
-        <td>${x.seats_in_use ?? "-"}/${x.seats_entitled ?? "-"}</td>
-        <td class="muted" style="font-size:11px">${x.will_renew ? "自动续费" : "不续费"}${x.cancels_at ? " · 将于 " + mqFmtIso(x.cancels_at) + " 取消" : ""}</td>
-      </tr>`;
-    }).join("") || `<tr><td colspan="7" class="muted">无结果</td></tr>`;
-  } catch (e) {
-    $("#mq-status").textContent = "失败: " + e.message;
-  } finally {
-    $("#mq-run").disabled = false;
+function mqRowHtml(x) {
+  if (x.query_error || x.error) {
+    return `<tr><td class="mono" style="font-size:11px"><b>${esc(x.email || "?")}</b></td>
+      <td colspan="4" style="color:var(--red)">${esc(x.query_error || x.error || "尚未查询")}</td>
+      <td colspan="2"><div class="actions">
+        <button class="btn ghost sm" onclick="mqQueryOne(${x.id})" title="重新查询">查</button>
+        <button class="btn danger sm" onclick="mqDel(${x.id})">删</button>
+      </div></td></tr>`;
   }
+  const days = mqDaysLeft(x.expires_at);
+  const expColor = days === null ? "" : days < 0 ? "var(--red)" : days < 7 ? "var(--yellow)" : "var(--green)";
+  const state = x.delinquent
+    ? `<span style="color:var(--red)">欠费 · 宽限至 ${mqFmtIso(x.grace_end)}</span>`
+    : (x.active || x.plan ? `<span style="color:var(--green)">正常</span>` : "-");
+  return `<tr>
+    <td><b>${esc(x.email || "?")}</b><div class="muted mono" style="font-size:11px">${esc(x.workspace_id || "")}</div></td>
+    <td>${esc(x.plan || "-")}<div class="muted" style="font-size:11px">${esc(x.billing_period || "")}</div></td>
+    <td style="color:${expColor}"><b>${mqFmtIso(x.expires_at)}</b>${days !== null ? `<div style="font-size:11px">${days < 0 ? "已过期" : "剩 " + days + " 天"}</div>` : ""}</td>
+    <td>${mqFmtIso(x.renews_at)}</td>
+    <td>${state}</td>
+    <td>${x.seats_in_use ?? "-"}/${x.seats_entitled ?? "-"}</td>
+    <td><div class="actions">
+      <button class="btn ghost sm" onclick="mqQueryOne(${x.id})" title="重新查询">查</button>
+      <button class="btn danger sm" onclick="mqDel(${x.id})">删</button>
+    </div></td>
+  </tr>`;
+}
+function mqRender(rows) {
+  rows = rows || [];
+  $("#mq-body").innerHTML = rows.length
+    ? rows.map(mqRowHtml).join("")
+    : `<tr><td colspan="7" class="muted">母号库为空，先导入</td></tr>`;
+}
+async function mqLoad() {
+  try {
+    const d = await api("/api/masters");
+    mqRender(d.rows);
+  } catch (e) { /* 静默 */ }
+}
+$("#mq-import").onclick = async () => {
+  const text = $("#mq-input").value;
+  if (!text.trim()) { toast("先粘贴 session 或 token"); return; }
+  $("#mq-status").textContent = "解析导入中…";
+  try {
+    const r = await api("/api/masters/import", { method: "POST", body: JSON.stringify({ text }) });
+    $("#mq-status").textContent = `提取${r.total_extracted}个 · 新增${r.added} · 重复${r.duplicate}`;
+    $("#mq-input").value = "";
+    await mqLoad();
+    if (r.added) toast(`已导入 ${r.added} 个母号`);
+  } catch (e) { $("#mq-status").textContent = "失败: " + e.message; }
+};
+$("#mq-query-all").onclick = async () => {
+  $("#mq-status").textContent = "批量查询中…（每个一次代理请求）";
+  $("#mq-query-all").disabled = true;
+  try {
+    const r = await api("/api/masters/query", { method: "POST", body: JSON.stringify({}) });
+    mqRender(r.rows);
+    $("#mq-status").textContent = `查询完成 ${r.rows.filter(x => !x.error).length}/${r.rows.length}`;
+  } catch (e) { $("#mq-status").textContent = "失败: " + e.message; }
+  finally { $("#mq-query-all").disabled = false; }
+};
+window.mqQueryOne = async (id) => {
+  try {
+    const r = await api("/api/masters/query", { method: "POST", body: JSON.stringify({ ids: [id] }) });
+    await mqLoad();
+  } catch (e) { toast("查询失败: " + e.message); }
+};
+window.mqDel = async (id) => {
+  if (!confirm("从母号库删除？")) return;
+  try { await api(`/api/masters/${id}`, { method: "DELETE" }); await mqLoad(); }
+  catch (e) { toast("删除失败: " + e.message); }
 };
 
-// ---------------- tabs ----------------
+// ---------------- tabs ----------------// ---------------- tabs ----------------
 $$(".tabs button").forEach(b => b.onclick = () => {
   $$(".tabs button").forEach(x => x.classList.toggle("active", x === b));
   for (const id of ["accounts", "quick", "team", "jobs", "export", "master"]) $("#tab-" + id).classList.toggle("hidden", id !== b.dataset.tab);
   if (b.dataset.tab === "jobs") { loadJobs(); startJobsPoll(); } else stopJobsPoll();
   if (b.dataset.tab === "team") { loadTeamConfigs(); startTeamPoll(); } else stopTeamPoll();
+  if (b.dataset.tab === "master") mqLoad();
 });
 
 // ---------------- accounts ----------------

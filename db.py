@@ -186,6 +186,78 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE jobs ADD COLUMN proxy_ip TEXT NOT NULL DEFAULT ''")
 
 
+# ---------------------------- 母号库（到期查询） ----------------------------
+def _ensure_masters() -> None:
+    with _lock:
+        conn().execute(
+            "CREATE TABLE IF NOT EXISTS masters("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "email TEXT NOT NULL DEFAULT '',"
+            "token TEXT NOT NULL DEFAULT '',"
+            "workspace_id TEXT NOT NULL DEFAULT '',"
+            "plan TEXT NOT NULL DEFAULT '',"
+            "expires_at TEXT NOT NULL DEFAULT '',"
+            "renews_at TEXT NOT NULL DEFAULT '',"
+            "cancels_at TEXT NOT NULL DEFAULT '',"
+            "will_renew INTEGER NOT NULL DEFAULT 0,"
+            "delinquent INTEGER NOT NULL DEFAULT 0,"
+            "grace_end TEXT NOT NULL DEFAULT '',"
+            "billing_period TEXT NOT NULL DEFAULT '',"
+            "seats_in_use INTEGER,"
+            "seats_entitled INTEGER,"
+            "query_error TEXT NOT NULL DEFAULT '',"
+            "queried_at INTEGER NOT NULL DEFAULT 0,"
+            "added_at INTEGER NOT NULL DEFAULT 0,"
+            "UNIQUE(token))"
+        )
+        conn().commit()
+
+
+def master_add(token: str, email: str = "", workspace_id: str = "") -> tuple[bool, int]:
+    """入库（按 token 去重）。返回 (是否新增, id)。"""
+    _ensure_masters()
+    with _lock:
+        c = conn()
+        row = c.execute("SELECT id FROM masters WHERE token=?", (token,)).fetchone()
+        if row:
+            if email:
+                c.execute("UPDATE masters SET email=?, workspace_id=? WHERE id=?", (email, workspace_id, row["id"]))
+                c.commit()
+            return False, int(row["id"])
+        cur = c.execute("INSERT INTO masters(email,token,workspace_id,added_at) VALUES(?,?,?,?)",
+                        (email, token, workspace_id, now()))
+        c.commit()
+        return True, int(cur.lastrowid)
+
+
+def master_list() -> list[dict[str, Any]]:
+    """按到期时间升序（无数据/错误的在最后）。"""
+    _ensure_masters()
+    rows = [dict(r) for r in conn().execute("SELECT * FROM masters").fetchall()]
+    def key(r):
+        exp = r.get("expires_at") or ""
+        if r.get("query_error") or not exp:
+            return (1, "")
+        return (0, exp)
+    rows.sort(key=key)
+    return rows
+
+
+def master_update(mid: int, **fields: Any) -> None:
+    if not fields:
+        return
+    cols = ",".join(f"{k}=?" for k in fields)
+    with _lock:
+        conn().execute(f"UPDATE masters SET {cols} WHERE id=?", [*fields.values(), mid])
+        conn().commit()
+
+
+def master_delete(mid: int) -> None:
+    with _lock:
+        conn().execute("DELETE FROM masters WHERE id=?", (mid,))
+        conn().commit()
+
+
 def now() -> int:
     return int(time.time())
 

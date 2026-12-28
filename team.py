@@ -286,6 +286,78 @@ def _decode_jwt(token: str) -> dict[str, Any]:
         return {}
 
 
+def extract_tokens_mixed(text: str) -> list[str]:
+    """从混合输入提取所有 access token（去重保序）。
+
+    策略：花括号平衡扫描抠出 JSON 对象（单行/美化/连贴皆可）按 key 提取，
+    已消费字符剔除后再做 JWT 正则兜底 —— 避免误收同 session 里的 id_token。
+    """
+    t = (text or "").strip()
+    if not t:
+        return []
+    out: list[str] = []
+
+    def _add(tok: str) -> None:
+        if tok and tok not in out:
+            out.append(tok)
+
+    def _from_obj(obj) -> bool:
+        if not isinstance(obj, dict):
+            return False
+        for key in ("accessToken", "access_token"):
+            v = obj.get(key)
+            if isinstance(v, str) and v.startswith("eyJ"):
+                _add(v)
+                return True
+        creds = obj.get("credentials")
+        if isinstance(creds, dict):
+            v = creds.get("access_token")
+            if isinstance(v, str) and v.startswith("eyJ"):
+                _add(v)
+                return True
+        return False
+
+    consumed = bytearray(len(t))  # 1 = 已消费
+    depth = 0
+    start = -1
+    in_str = False
+    esc = False
+    for i, ch in enumerate(t):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    blob = t[start:i + 1]
+                    try:
+                        if _from_obj(json.loads(blob)):
+                            for j in range(start, i + 1):
+                                consumed[j] = 1
+                    except Exception:  # noqa: BLE001
+                        pass
+                    start = -1
+
+    # 剩余文本 = 未消费字符（按位保留换行，便于正则跨段不粘连）
+    rest = "".join(chr(10) if consumed[i] else ch for i, ch in enumerate(t))
+    for jwt in _JWT_RE.findall(rest):
+        _add(jwt)
+    # 全文无 JSON 时，优先挑带 workspace 特征的排前面（本来就是追加顺序，无需重排）
+    return out
+
+
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}")
 
 
