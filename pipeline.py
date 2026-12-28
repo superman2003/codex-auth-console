@@ -23,7 +23,7 @@ from codex_client import AuthError, CodexAuthClient
 from manager import totp_now
 from proxy_chain import ProxyLease, resolve_account_spec
 
-_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="pipeline")
+_executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix="pipeline")
 _running: set[str] = set()
 _lock = threading.Lock()
 

@@ -145,6 +145,48 @@ def list_error_accounts(platform: str = "openai", page_size: int = 100,
     return out
 
 
+def find_account_id(email: str, timeout: float = 15.0) -> Optional[int]:
+    """按邮箱精确找 sub2api 账号 id，找不到返回 None。"""
+    if not configured():
+        return None
+    email = (email or "").strip().lower()
+    resp = _session().get(f"{_base()}/api/v1/admin/accounts", headers=_headers(),
+                          params={"platform": "openai", "search": email,
+                                  "page": 1, "page_size": 20}, timeout=timeout)
+    if resp.status_code != 200:
+        return None
+    data = resp.json()
+    if isinstance(data, dict) and isinstance(data.get("data"), (list, dict)):
+        data = data["data"]
+    items = (data.get("items") or data.get("accounts") or data.get("list")
+             or (data if isinstance(data, list) else []))
+    for a in (items if isinstance(items, list) else []):
+        if not isinstance(a, dict):
+            continue
+        creds = a.get("credentials") if isinstance(a.get("credentials"), dict) else {}
+        em = (a.get("email") or creds.get("email") or a.get("name") or "").strip().lower()
+        if em == email:
+            return a.get("id")
+    return None
+
+
+def reactivate_account(email: str, timeout: float = 15.0) -> bool:
+    """复活推回后把 error 状态的账号翻回 active（只翻 error，不动别的状态）。"""
+    aid = find_account_id(email, timeout=timeout)
+    if not aid:
+        return False
+    resp = _session().get(f"{_base()}/api/v1/admin/accounts/{aid}", headers=_headers(), timeout=timeout)
+    if resp.status_code != 200:
+        return False
+    data = resp.json()
+    acc = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(acc, dict) or acc.get("status") != "error":
+        return False
+    r = _session().put(f"{_base()}/api/v1/admin/accounts/{aid}", headers=_headers(),
+                       json={"status": "active"}, timeout=timeout)
+    return r.status_code == 200
+
+
 # --------------------------------------------------------------------------
 # 自动推送
 # --------------------------------------------------------------------------

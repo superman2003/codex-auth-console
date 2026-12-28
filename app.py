@@ -1419,6 +1419,11 @@ def _poolwatch_cycle() -> dict[str, Any]:
                             summary["pushed"] += 1
                             _pw_cooldown[aid] = now
                             _pw_failcount.pop(aid, None)
+                            try:
+                                if sub2api.reactivate_account(acc["email"]):
+                                    summary["reactivated"] = summary.get("reactivated", 0) + 1
+                            except Exception:  # noqa: BLE001
+                                pass
                     except Exception as exc:  # noqa: BLE001
                         summary["errors"].append(f"{acc['email']} 推回失败: {str(exc)[:120]}")
             else:
