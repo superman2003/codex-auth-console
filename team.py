@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -285,6 +286,45 @@ def _decode_jwt(token: str) -> dict[str, Any]:
         return {}
 
 
+_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}")
+
+
+def extract_access_token(text: str) -> str:
+    """从任意粘贴内容提取 access token。
+
+    兼容：纯 JWT / chatgpt session JSON（accessToken）/ codex session（access_token）/
+    sub2api 导出（credentials.access_token）/ 混在杂文本里的 JWT。
+    """
+    t = (text or "").strip()
+    if not t:
+        return ""
+    if t.startswith("eyJ") and chr(10) not in t and "{" not in t:
+        return t
+    try:
+        obj = json.loads(t)
+        if isinstance(obj, dict):
+            for key in ("accessToken", "access_token"):
+                v = obj.get(key)
+                if isinstance(v, str) and v.startswith("eyJ"):
+                    return v
+            creds = obj.get("credentials")
+            if isinstance(creds, dict):
+                v = creds.get("access_token")
+                if isinstance(v, str) and v.startswith("eyJ"):
+                    return v
+    except Exception:  # noqa: BLE001
+        pass
+    # 正则兜底：优先挑 payload 里带 chatgpt_account_id 的（真 access token 特征）
+    candidates = _JWT_RE.findall(t)
+    for jwt in candidates:
+        try:
+            if "chatgpt_account_id" in json.dumps(_decode_jwt(jwt)):
+                return jwt
+        except Exception:  # noqa: BLE001
+            pass
+    return candidates[0] if candidates else ""
+
+
 def token_info(token: str) -> dict[str, Any]:
     try:
         c = _decode_jwt(token)
@@ -305,7 +345,7 @@ def token_info(token: str) -> dict[str, Any]:
 def import_master_session(cookie: str = "", access_token: str = "", workspace_id: str = "",
                           name: str = "", proxy: Optional[str] = None) -> dict[str, Any]:
     """把母号 cookie / access_token 导入成 team 配置字段。"""
-    token = (access_token or "").strip()
+    token = extract_access_token(access_token) if access_token else ""
     cookie_header = normalize_cookie(cookie)
     if not token and cookie_header:
         data = fetch_chatgpt_session(cookie_header, proxy=proxy)

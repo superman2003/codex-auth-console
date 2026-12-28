@@ -1211,6 +1211,79 @@ def api_team_clear_logs(cid: int):
     return jsonify({"ok": True})
 
 
+# ------------------------------ 母号到期时间查询 ------------------------------
+def _query_one_master(token: str) -> dict[str, Any]:
+    """单个母号 token/session → 订阅到期信息。不入库，纯查询。"""
+    import team as team_mod
+    token = team_mod.extract_access_token(token)
+    row: dict[str, Any] = {"token_preview": token[:24] + "…"}
+    if not token:
+        row["error"] = "空行"
+        return row
+    info = team_mod.token_info(token)
+    email = info.get("email") or ""
+    ws = info.get("chatgpt_account_id") or ""
+    row.update({"email": email, "workspace_id": ws,
+                "plan_type": info.get("plan_type", ""),
+                "token_exp": info.get("exp") or 0})
+    if not ws:
+        row["error"] = "token 里解析不出 workspace（非团队 token？）"
+        return row
+    try:
+        spec, _ = resolve_account_spec("", f"masterq-{email or ws}", db.default_proxy())
+    except RuntimeError as exc:
+        row["error"] = f"代理: {exc}"
+        return row
+    try:
+        with ProxyLease(spec, rotate_sid=False, strict=True) as proxy_url:
+            api = team_mod.TeamAPI(token, ws, proxy=proxy_url)
+            try:
+                sub = api.subscription()
+            finally:
+                try:
+                    api.session.close()
+                except Exception:  # noqa: BLE001
+                    pass
+    except team_mod.TeamError as exc:
+        row["error"] = str(exc)[:200]
+        return row
+    except Exception as exc:  # noqa: BLE001
+        row["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+        return row
+
+    ent = sub.get("entitlement") or {}
+    row.update({
+        "plan": ent.get("subscription_plan") or sub.get("plan_type") or "",
+        "active": bool(ent.get("has_active_subscription")),
+        "expires_at": ent.get("expires_at") or "",
+        "renews_at": ent.get("renews_at") or "",
+        "cancels_at": ent.get("cancels_at") or "",
+        "will_renew": bool((sub.get("last_active_subscription") or {}).get("will_renew")),
+        "delinquent": bool(ent.get("is_delinquent")),
+        "grace_end": ent.get("grace_period_end_timestamp") or "",
+        "billing_period": ent.get("billing_period") or "",
+        "seats_in_use": sub.get("seats_in_use"),
+        "seats_entitled": sub.get("seats_entitled"),
+    })
+    return row
+
+
+@app.post("/api/master/expiry")
+def api_master_expiry():
+    """批量：每行一个母号 access_token，查订阅到期时间。同步并发，纯查询不入库。"""
+    body = request.get_json(silent=True) or {}
+    raw = body.get("tokens") or ""
+    tokens = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not tokens:
+        return err(400, "没有 token")
+    if len(tokens) > 50:
+        return err(400, "一次最多 50 个")
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        rows = list(ex.map(_query_one_master, tokens))
+    return jsonify({"ok": True, "rows": rows})
+
+
 # ------------------------------ sub2api 号池联动守望 ------------------------------
 _pw_lock = threading.Lock()
 _pw_inflight: dict[int, int] = {}      # account_id -> job_id（重授权在飞）
