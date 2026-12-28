@@ -1381,6 +1381,20 @@ _pw_cooldown: dict[int, int] = {}  # account_id -> 上次推回成功ts（2h内�
 _pw_last: dict[str, Any] = {}
 
 
+def _email_in_team(email: str) -> bool:
+    """该邮箱是否有任何仍在团的席位（kicked/canceled/failed 一律视为已下车）。"""
+    email = (email or "").strip().lower()
+    for cfg in db.team_list_configs():
+        try:
+            seats = db.team_list_seats(int(cfg["id"]))
+        except Exception:  # noqa: BLE001
+            continue
+        for s in seats:
+            if s["email"].strip().lower() == email and (s.get("status") or "") not in ("kicked", "canceled", "failed"):
+                return True
+    return False
+
+
 def _poolwatch_cycle() -> dict[str, Any]:
     """一轮联动：扫 sub2api error 账号 → 本地匹配 → 直接完整重授权 → 成功后推回。
 
@@ -1438,6 +1452,13 @@ def _poolwatch_cycle() -> dict[str, Any]:
         acc = local.get(email)
         if not acc:
             summary["skipped"] += 1
+            continue
+        # 只复活在团席位的号：已下车（kicked/canceled/failed）或无席位的号救回来也是
+        # free，推回付费分组只会成为死席位 —— 直接排除
+        if not _email_in_team(email):
+            summary["skipped"] += 1
+            summary.setdefault("offteam", 0)
+            summary["offteam"] += 1
             continue
         aid = acc["id"]
         with _pw_lock:
