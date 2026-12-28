@@ -48,6 +48,7 @@ class TeamAPI:
     def __init__(self, token: str, workspace_id: str, proxy: Optional[str] = None, timeout: float = 30.0):
         self.workspace_id = workspace_id
         self.timeout = timeout
+        self._refresh_cb: Optional[Any] = None  # 撞401/403时回调换新token（每实例仅一次）
         self.session = requests.Session()
         self.session.trust_env = False
         if proxy:
@@ -82,6 +83,27 @@ class TeamAPI:
                     time.sleep(1.0 + attempt)
         if resp is None:
             raise TeamError(f"网络请求失败（已重试 3 次）: {last_exc}") from last_exc
+        # token 被服务端吊销/过期（名义10天寿命可提前 invalidated）——
+        # 有 cookie 时自动换新 token 重试一次，每实例只刷一次防空转
+        if resp.status_code in (401, 403) and self._refresh_cb:
+            cb = self._refresh_cb
+            self._refresh_cb = None
+            try:
+                new_tok = cb() or ""
+            except Exception:  # noqa: BLE001
+                new_tok = ""
+            if new_tok:
+                self.session.headers["authorization"] = "Bearer " + new_tok
+                try:
+                    resp2 = self.session.request(method, url, json=json_body, params=params, timeout=self.timeout)
+                    if resp2.status_code < 400:
+                        try:
+                            return resp2.json() if resp2.text else {}
+                        except ValueError:
+                            return {"raw": resp2.text[:1000]}
+                    resp = resp2  # 重试仍失败 → 带着新响应走原错误解析
+                except requests.RequestException:
+                    pass
         if resp.status_code >= 400:
             detail = resp.text[:500]
             code = ""
@@ -506,11 +528,30 @@ def build_api(config: dict[str, Any]) -> TeamAPI:
             except TeamError:
                 pass
 
+        def _refresh_token() -> str:
+            """撞401/403时用 cookie 重取新 token 并落库（母号 token 可被服务端提前吊销）。"""
+            if not cookie:
+                return ""
+            try:
+                data = fetch_chatgpt_session(cookie, proxy=proxy_url)
+            except TeamError:
+                return ""
+            new_tok = data.get("accessToken") or ""
+            if new_tok:
+                info = token_info(new_tok)
+                try:
+                    db.team_update_config(int(config["id"]), token_override=new_tok,
+                                          token_exp=int(info.get("exp") or 0))
+                except Exception:  # noqa: BLE001
+                    pass
+            return new_tok
+
         if token:
             if not workspace:
                 raise TeamError("使用手动 access_token 时必须填写 workspace_id")
             api = TeamAPI(token, workspace, proxy=proxy_url)
             api._lease = lease  # type: ignore[attr-defined]
+            api._refresh_cb = _refresh_token
             return api
 
         if cookie:
@@ -525,6 +566,7 @@ def build_api(config: dict[str, Any]) -> TeamAPI:
                                   token_exp=int(info.get("exp") or 0))
             api = TeamAPI(token, workspace, proxy=proxy_url)
             api._lease = lease  # type: ignore[attr-defined]
+            api._refresh_cb = _refresh_token
             return api
 
         acc = db.get_account(int(config.get("owner_account_id") or 0))
