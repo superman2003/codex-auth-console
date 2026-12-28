@@ -1289,7 +1289,10 @@ $("#team-import").onclick = () => {
   const payload = () => {
     const text = $("#imp-text").value.trim();
     const body = { workspace_id: $("#imp-ws").value.trim(), name: $("#imp-name").value.trim() };
-    if (text.startsWith("eyJ") && text.split(".").length === 3) body.access_token = text;
+    // 含 accessToken/access_token 键的 JSON（session 导出、api/auth/session 响应、混杂文本）
+    // 或纯 JWT → token 通道（后端负责提取）；其余按 cookie 处理
+    if ((text.startsWith("eyJ") && text.split(".").length === 3 && !text.includes(";") && !text.includes("{"))
+        || /"accessToken"\s*:|"access_token"\s*:/.test(text)) body.access_token = text;
     else body.cookie = text;
     return body;
   };
