@@ -441,6 +441,11 @@ def import_master_session(cookie: str = "", access_token: str = "", workspace_id
     """把母号 cookie / access_token 导入成 team 配置字段。"""
     token = extract_access_token(access_token) if access_token else ""
     cookie_header = normalize_cookie(cookie)
+    # 整页粘贴 session JSON 时：顺手提取 sessionToken 存为 cookie（续命能力的关键）
+    if not cookie_header and access_token:
+        m = re.search(r'"sessionToken"\s*:\s*"(eyJ[^"]+)"', access_token)
+        if m:
+            cookie_header = "__Secure-next-auth.session-token=" + m.group(1)
     if not token and not cookie_header and access_token:
         # 误投/混杂输入兜底：提取不出 token 就按 cookie 再试一次
         cookie_header = normalize_cookie(access_token)
