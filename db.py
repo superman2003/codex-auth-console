@@ -179,6 +179,8 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE team_seats ADD COLUMN pipeline_status TEXT NOT NULL DEFAULT ''")
     if "pipeline_msg" not in scols:
         c.execute("ALTER TABLE team_seats ADD COLUMN pipeline_msg TEXT NOT NULL DEFAULT ''")
+    if "seat_type" not in scols:
+        c.execute("ALTER TABLE team_seats ADD COLUMN seat_type TEXT NOT NULL DEFAULT ''")
     jcols = {r[1] for r in c.execute("PRAGMA table_info(jobs)").fetchall()}
     if "proxy_desc" not in jcols:
         c.execute("ALTER TABLE jobs ADD COLUMN proxy_desc TEXT NOT NULL DEFAULT ''")
@@ -599,6 +601,7 @@ def team_delete_config(config_id: int) -> None:
 _TEAM_SEAT_FIELDS = {
     "email", "status", "user_id", "invite_id", "schedule_invite_at", "invite_at",
     "kick_at", "kicked_at", "accepted_at", "note", "source", "pipeline_status", "pipeline_msg",
+    "seat_type",
 }
 
 
@@ -607,13 +610,13 @@ def team_add_seat(config_id: int, data: dict[str, Any]) -> int:
         c = conn()
         cur = c.execute(
             "INSERT INTO team_seats(config_id,email,status,user_id,invite_id,schedule_invite_at,invite_at,"
-            "kick_at,kicked_at,accepted_at,note,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "kick_at,kicked_at,accepted_at,note,source,seat_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 config_id, (data.get("email") or "").strip().lower(),
                 data.get("status") or "queued", data.get("user_id") or "", data.get("invite_id") or "",
                 int(data.get("schedule_invite_at") or 0), int(data.get("invite_at") or 0),
                 int(data.get("kick_at") or 0), int(data.get("kicked_at") or 0), int(data.get("accepted_at") or 0),
-                data.get("note") or "", data.get("source") or "manual", now(), now(),
+                data.get("note") or "", data.get("source") or "manual", data.get("seat_type") or "", now(), now(),
             ),
         )
         c.commit()

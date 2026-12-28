@@ -1187,7 +1187,8 @@ def api_team_queue(cid: int):
     out = []
     for e in emails:
         seat = db.team_find_seat(cid, e)
-        fields = {"status": "queued", "source": "rotation", "schedule_invite_at": (now_ts + delay) if delay > 0 else 0}
+        fields = {"status": "queued", "source": "rotation", "schedule_invite_at": (now_ts + delay) if delay > 0 else 0,
+                  "seat_type": (db.team_get_config(cid) or {}).get("seat_type") or "prolite"}
         if ttl is not None:
             fields["kick_at"] = 0
         if seat and seat["status"] not in ("invited", "active"):

@@ -706,7 +706,8 @@ class TeamScheduler:
             u = users_by_email.get(email)
             inv = invites_by_email.get(email)
             if u:
-                fields: dict[str, Any] = {"user_id": u.get("id", ""), "status": "active"}
+                fields: dict[str, Any] = {"user_id": u.get("id", ""), "status": "active",
+                                          "seat_type": u.get("seat_type") or ""}
                 accepted = _parse_iso_ts(u.get("created_time") or "")
                 # pipeline 成功的席位：kick_at 由 pipeline 按「拿到 token 时间 + TTL」写入，
                 # 调度器不得再用接受时间覆盖（token 到手才是买家可用时长起点）
@@ -749,9 +750,17 @@ class TeamScheduler:
                         db.team_update_seat(seat["id"], status="canceled", note=seat["note"] or "邀请已失效")
                         db.team_log(cfg_id, "canceled", email, "邀请已失效（不在 pending 列表中）")
 
-        # 重新读取，进入执行阶段
+        # 重新读取，进入执行阶段。
+        # 席位预算只统计「与配置同类型」的席位（如 prolite 车只算高级席位）——
+        # master/永久成员占的 standard 席位不消耗高级席位配额，不参与计数。
+        cfgtype = cfg.get("seat_type") or "prolite"
+        def _counts_budget(s: dict) -> bool:
+            if s["status"] not in ("invited", "active"):
+                return False
+            st = s.get("seat_type") or ""
+            return not st or st == cfgtype  # 空值视为匹配（兼容未回填的旧记录）
         seats = db.team_list_seats(cfg_id)
-        active_n = sum(1 for s in seats if s["status"] in ("invited", "active"))
+        active_n = sum(1 for s in seats if _counts_budget(s))
 
         # 2) 到点邀请
         for seat in seats:
@@ -797,7 +806,7 @@ class TeamScheduler:
             inv = (res.get("account_invites") or [])[0]
             db.team_update_seat(seat["id"], status="invited", invite_id=inv.get("id", ""),
                                 invite_at=now, kick_at=now + ttl if ttl > 0 else 0,
-                                note="已邀请")
+                                note="已邀请", seat_type=cfgtype)
             db.team_log(cfg_id, "invite", seat["email"], f"已邀请，{ttl}秒后到期")
             _maybe_trigger_pipeline(cfg, seat["email"])
             active_n += 1
@@ -835,7 +844,7 @@ class TeamScheduler:
         # 4) 自动补位：槽位未满则邀请队列中的下一个
         if cfg.get("auto_refill", 1) and cfg.get("seat_limit") and int(cfg["seat_limit"]) > 0:
             seats = db.team_list_seats(cfg_id)
-            active_n = sum(1 for s in seats if s["status"] in ("invited", "active"))
+            active_n = sum(1 for s in seats if _counts_budget(s))
             for seat in seats:
                 if active_n >= int(cfg["seat_limit"]):
                     break
@@ -867,7 +876,8 @@ class TeamScheduler:
                     continue
                 inv = (res.get("account_invites") or [])[0]
                 db.team_update_seat(seat["id"], status="invited", invite_id=inv.get("id", ""),
-                                    invite_at=now, kick_at=now + ttl if ttl > 0 else 0, note="自动补位邀请")
+                                    invite_at=now, kick_at=now + ttl if ttl > 0 else 0, note="自动补位邀请",
+                                    seat_type=cfgtype)
                 db.team_log(cfg_id, "refill", seat["email"], f"自动补位，{ttl}秒后到期")
                 _maybe_trigger_pipeline(cfg, seat["email"])
                 active_n += 1
@@ -1107,13 +1117,15 @@ def team_invite_now(cfg: dict[str, Any], emails: list[str], ttl_seconds: Optiona
         e = email.strip().lower()
         seat = db.team_find_seat(cfg["id"], e)
         fields: dict[str, Any] = {}
+        cfgtype = cfg.get("seat_type") or "prolite"
         if e in invites:
             fields = {"status": "invited", "invite_id": invites[e].get("id", ""), "invite_at": now,
-                      "kick_at": now + ttl if ttl > 0 else 0, "note": "已邀请"}
+                      "kick_at": now + ttl if ttl > 0 else 0, "note": "已邀请", "seat_type": cfgtype}
         elif e in already:
             u = api.find_user(e)
             fields = {"status": "active", "user_id": (u or {}).get("id", ""), "accepted_at": now,
-                      "kick_at": now + ttl if ttl > 0 else 0, "note": "已是成员"}
+                      "kick_at": now + ttl if ttl > 0 else 0, "note": "已是成员",
+                      "seat_type": (u or {}).get("seat_type") or cfgtype}
         else:
             fields = {"status": "failed", "note": json.dumps(errored)[:300]}
         if seat:
