@@ -75,6 +75,7 @@ def list_groups(timeout: float = 20.0) -> list[dict[str, Any]]:
 
 def import_sessions(exports: list[dict[str, Any]], group_ids: list[int],
                     update_existing: bool = True, name: str = "",
+                    proxy_id: Optional[int] = None,
                     timeout: float = 30.0) -> dict[str, Any]:
     """把 sub2api session JSON 推入指定分组。返回 {created, updated, failed, items}。"""
     if not configured():
@@ -86,6 +87,8 @@ def import_sessions(exports: list[dict[str, Any]], group_ids: list[int],
         "concurrency": 40,
         "schedulable": True,
     }
+    if proxy_id:
+        body["proxy_id"] = int(proxy_id)  # 导入时直接绑代理, 无需 accounts 读写权限
     if group_ids:
         body["group_ids"] = [int(g) for g in group_ids]
     if name:
@@ -305,12 +308,17 @@ def bind_account_proxy(account_id: int, proxy_id: int, timeout: float = 20.0) ->
 
 
 def ensure_proxy_binding(email: str) -> tuple[int, str]:
-    """一一对应绑定（无状态, sub2api 池自享真相）:
-    ① 账号在 sub2api 已有 proxy_id → 复用, 不动
-    ② 没有 → 从代理池拿第一个闲置的 (account_count=0 且 active) → 绑
-    ③ 池空 → 返回 (0,"") , 调用方裸推
-    返回 (proxy_id, 描述)。sub2api 的占用计数即占用台账, 本地不记账。"""
+    """一一对应绑定的代理分配决策:
+    ① 本地映射(email→proxy_id)有记录 → 复用同一个
+    ② key 有 accounts 读权限且账号已绑 proxy_id → 采纳入映射
+    ③ 代理池选闲置(account_count=0 或未被映射引用) → 记入映射后返回
+    ④ 池空 → (0,"") 调用方裸推
+    本地映射只作「我发出去过哪些代理」的分配记录 —— 定制部署的 scope key
+    没有 accounts 读权限, sub2api 占用计数读不到, 这是唯一可行的真相源。"""
     email = (email or "").strip().lower()
+    rec = db.proxy_binding_get(email)
+    if rec and int(rec.get("proxy_id") or 0):
+        return int(rec["proxy_id"]), f"ledger#{rec['proxy_id']}"
     aid = find_account_id(email)
     if aid:
         try:
@@ -321,6 +329,7 @@ def ensure_proxy_binding(email: str) -> tuple[int, str]:
                 data = body.get("data") if isinstance(body.get("data"), dict) else body
                 cur = int(data.get("proxy_id") or 0)
                 if cur:
+                    db.proxy_binding_upsert(email, f"pool#{cur}", cur, "")
                     return cur, f"already#{cur}"
         except Exception:  # noqa: BLE001
             pass
@@ -328,10 +337,14 @@ def ensure_proxy_binding(email: str) -> tuple[int, str]:
         pxid = int(px.get("id") or 0)
         if not pxid:
             continue
-        if int(px.get("account_count") or 0) != 0:
-            continue
         if (px.get("status") or "active") != "active":
             continue
+        ac = px.get("account_count")
+        if ac is not None and int(ac) != 0:
+            continue  # 占用数可读时严格只拿真闲置
+        if db.proxy_binding_sid_used(f"pool#{pxid}"):
+            continue  # 本台已发出过这个代理, 不重复分配
+        db.proxy_binding_upsert(email, f"pool#{pxid}", pxid, px.get("name") or "")
         return pxid, px.get("name") or f"pool#{pxid}"
     return 0, ""
 
@@ -363,7 +376,19 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
     gids = _group_ids_for_email(email)
     if not gids:
         return None
-    res = import_sessions([_export_for_account(acc)], gids)
+    # 一一对应代理绑定：导入时随 body 下发 proxy_id（定制 scope key 无 accounts
+    # 读写权限, 这是唯一绑定路径; 全权限 key 下再走 PUT 兜底双保险）
+    pid, pdesc = 0, ""
+    if proxybind_enabled():
+        try:
+            pid, pdesc = ensure_proxy_binding(email)
+        except Exception as e:  # noqa: BLE001
+            pid = 0
+            for cfg in db.team_list_configs():
+                if db.team_find_seat(int(cfg["id"]), email):
+                    db.team_log(int(cfg["id"]), "proxy_bind_fail", email, str(e)[:120])
+                    break
+    res = import_sessions([_export_for_account(acc)], gids, proxy_id=pid or None)
     # 双保险：导入后显式恢复调度开关 —— sub2api 的 error 翻转/某些更新路径会连坐
     # schedulable=false 且不回弹，而普通 PUT 会静默吞掉这个字段，必须走专用端点
     if res.get("created") or res.get("updated"):
@@ -371,21 +396,17 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
             reactivate_account(email)
         except Exception:  # noqa: BLE001
             pass
-        # 一一对应代理绑定：每号独享一个出口 IP（sid 终身制不重用）
-        if proxybind_enabled():
+        if pid:
             try:
-                pid, sid = ensure_proxy_binding(email)
-                aid = find_account_id(email) if pid else 0
-                if aid and pid and bind_account_proxy(aid, pid):
-                    for cfg in db.team_list_configs():
-                        if db.team_find_seat(int(cfg["id"]), email):
-                            db.team_log(int(cfg["id"]), "proxy_bind", email, f"绑定代理#{pid} sid={sid}")
-                            break
-            except Exception as e:  # noqa: BLE001
-                for cfg in db.team_list_configs():
-                    if db.team_find_seat(int(cfg["id"]), email):
-                        db.team_log(int(cfg["id"]), "proxy_bind_fail", email, str(e)[:120])
-                        break
+                aid = find_account_id(email)  # key 无读权限时返回 None, 静默跳过
+                if aid:
+                    bind_account_proxy(aid, pid)
+            except Exception:  # noqa: BLE001
+                pass
+            for cfg in db.team_list_configs():
+                if db.team_find_seat(int(cfg["id"]), email):
+                    db.team_log(int(cfg["id"]), "proxy_bind", email, f"绑定代理#{pid} ({pdesc})")
+                    break
     for cfg in db.team_list_configs():
         if set(cfg_group_ids(cfg)) & set(gids) and db.team_find_seat(int(cfg["id"]), email):
             db.team_log(int(cfg["id"]), "sub2api_push", email,
