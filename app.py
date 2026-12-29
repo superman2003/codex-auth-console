@@ -1388,10 +1388,46 @@ def api_masters_delete(mid: int):
 
 # ------------------------------ sub2api 号池联动守望 ------------------------------
 _pw_lock = threading.Lock()
-_pw_inflight: dict[int, int] = {}      # account_id -> job_id（重授权在飞）
-_pw_failcount: dict[int, tuple[int, int]] = {}  # account_id -> (失败次数, 最后失败ts)
-_pw_cooldown: dict[int, int] = {}  # account_id -> 上次推回成功ts（2h内不重复重授权）
 _pw_last: dict[str, Any] = {}
+
+# 持久化状态（db settings pw_state_v1）—— 重启不丢：
+# { aid: {"job": 在飞任务id, "cool": 推回成功ts, "hard": 硬失败次数, "hard_ts": 最后硬失败ts,
+#         "tran": 连续瞬时失败次数, "next_retry": 退避到期ts, "push": 待补推标记, "push_n": 补推次数} }
+_PW_STATE_KEY = "pw_state_v1"
+
+
+def _pw_load() -> dict:
+    try:
+        raw = json.loads(db.get_setting(_PW_STATE_KEY, "{}") or "{}")
+        return {int(k): v for k, v in raw.items() if isinstance(v, dict)}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _pw_save(st: dict) -> None:
+    try:
+        db.set_setting(_PW_STATE_KEY, json.dumps({str(k): v for k, v in st.items()}, separators=(",", ":")))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_PW_TRANSIENT_KEYS = (
+    "ssl", "eof", "timeout", "timed out", "connection", "aborted", "reset",
+    "10053", "10054", "10060", "10061", "502", "503", "504", "proxy", "tunnel",
+    "network", "unreachable", "max retries", "broken pipe", "refused", "chunked",
+    "remote end closed", "bad gateway", "temporarily",
+)
+
+
+def _pw_is_transient(msg: str) -> bool:
+    """瞬时故障（代理/网络抖动）—— 不计入硬熔断，走退避重试。"""
+    m = (msg or "").lower()
+    return any(k in m for k in _PW_TRANSIENT_KEYS)
+
+
+def _pw_backoff(tran: int) -> int:
+    """瞬时失败退避秒数：5m → 10m → 20m → 30m（封顶）。"""
+    return min(300 * (2 ** max(0, tran - 1)), 1800)
 
 
 def _email_in_team(email: str) -> bool:
@@ -1408,14 +1444,32 @@ def _email_in_team(email: str) -> bool:
     return False
 
 
-def _poolwatch_cycle() -> dict[str, Any]:
+def _pw_try_push(acc: dict, summary: dict) -> bool:
+    """推回 + 复活复位。成功返回 True。"""
+    import sub2api
+    r = sub2api.push_account(acc["email"], reason="号池联动重授权完成")
+    if not r:
+        return False
+    summary["pushed"] += 1
+    try:
+        if sub2api.reactivate_account(acc["email"]):
+            summary["reactivated"] = summary.get("reactivated", 0) + 1
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
+def _poolwatch_cycle() -> dict:
     """一轮联动：扫 sub2api error 账号 → 本地匹配 → 直接完整重授权 → 成功后推回。
 
-    设计原则（避免 RT 轮换竞争）：
-    - 不测活、不用本地 RT refresh —— 本地 RT 碰都不碰，号池是 token 链的唯一使用者
-    - 重授权产出全新独立 token 链，推回即原子替换，无轮换冲突
-    - 推回后 2 小时冷却期内不再重授权同一账号（防非 token 类 error 空转烧代理）
-    - 重授权连败 2 次 24h 熔断（防封号白费代理）
+    冗余设计（抗网络波动）：
+    - 失败分类：瞬时故障（SSL/超时/代理断流）退避重试 5m→10m→20m→30m 最多 6 次，
+      不烧硬熔断预算；连续 6 次瞬时失败才折算 1 次硬失败
+    - 硬失败（密码错/封号类）2 次 24h 熔断（老规矩）
+    - 首次瞬时失败后自动给账号开 rotate_sid —— 每次重试换新出口 IP，不重蹈覆辙
+    - 授权成功但推回失败 → 下轮只补推不重新授权（token 链是新的，别浪费）
+    - 全部状态持久化到 db，控制台重启不丢进度、不丢熔断、不丢冷却
+    - 不碰本地 RT；推回后 2h 冷却
     """
     import sub2api
     summary: dict[str, Any] = {"at": int(time.time()), "seen": 0, "pushed": 0,
@@ -1428,37 +1482,62 @@ def _poolwatch_cycle() -> dict[str, Any]:
 
     local = {a["email"].strip().lower(): a for a in db.list_accounts()}
     now = int(time.time())
+    st = _pw_load()
+    dirty = False
 
-    # 清理已完结的在飞任务：成功则推回，失败则计数熔断
-    with _pw_lock:
-        done = []
-        for aid, jid in _pw_inflight.items():
-            job = db.get_job(jid)
-            if not job or job.get("status") not in ("success", "failed"):
-                continue
-            done.append(aid)
-            if job.get("status") == "success":
-                acc = db.get_account(aid)
-                if acc and acc.get("access_token"):
+    # ── 阶段1：收尾在飞任务 ─────────────────────────────────────────
+    for aid, ent in list(st.items()):
+        jid = ent.get("job")
+        if not jid:
+            continue
+        job = db.get_job(int(jid))
+        if not job or job.get("status") not in ("success", "failed"):
+            continue  # 还在跑
+        ent.pop("job", None)
+        dirty = True
+        if job.get("status") == "success":
+            acc = db.get_account(aid)
+            if acc and acc.get("access_token"):
+                try:
+                    if _pw_try_push(acc, summary):
+                        # 全绿：清失败计数，进 2h 冷却
+                        ent.clear()
+                        ent["cool"] = now
+                    else:
+                        ent["push"] = 1  # 推回没生效，下轮补推
+                        ent["push_n"] = 0
+                except Exception as exc:  # noqa: BLE001
+                    ent["push"] = 1
+                    ent["push_n"] = 0
+                    summary["errors"].append(f"{acc['email']} 推回失败(将补推): {str(exc)[:120]}")
+        else:
+            msg = str(job.get("message") or job.get("error") or "")
+            if _pw_is_transient(msg):
+                ent["tran"] = int(ent.get("tran") or 0) + 1
+                if ent["tran"] >= 6:
+                    # 连续 6 次瞬时失败 ≈ 这号/这条链路真有问题，折算 1 次硬失败
+                    ent["hard"] = int(ent.get("hard") or 0) + 1
+                    ent["hard_ts"] = now
+                    ent["tran"] = 0
+                    ent.pop("next_retry", None)
+                    summary["errors"].append(f"aid{aid} 连续6次瞬时失败，折算硬失败: {msg[:80]}")
+                else:
+                    ent["next_retry"] = now + _pw_backoff(ent["tran"])
+                    # 开 rotate_sid：下次重试换新出口，不在同一个烂出口上反复撞
                     try:
-                        r = sub2api.push_account(acc["email"], reason="号池联动重授权完成")
-                        if r:
-                            summary["pushed"] += 1
-                            _pw_cooldown[aid] = now
-                            _pw_failcount.pop(aid, None)
-                            try:
-                                if sub2api.reactivate_account(acc["email"]):
-                                    summary["reactivated"] = summary.get("reactivated", 0) + 1
-                            except Exception:  # noqa: BLE001
-                                pass
-                    except Exception as exc:  # noqa: BLE001
-                        summary["errors"].append(f"{acc['email']} 推回失败: {str(exc)[:120]}")
+                        acc = db.get_account(aid)
+                        if acc and not acc.get("rotate_sid"):
+                            db.update_account(aid, rotate_sid=1)
+                    except Exception:  # noqa: BLE001
+                        pass
             else:
-                cnt, _ = _pw_failcount.get(aid, (0, 0))
-                _pw_failcount[aid] = (cnt + 1, now)
-        for aid in done:
-            _pw_inflight.pop(aid, None)
+                ent["hard"] = int(ent.get("hard") or 0) + 1
+                ent["hard_ts"] = now
+                ent["tran"] = 0
+                ent.pop("next_retry", None)
+                summary["errors"].append(f"aid{aid} 硬失败({ent['hard']}次): {msg[:80]}")
 
+    # ── 阶段2：扫描 error 账号 ──────────────────────────────────────
     for ea in err_accs:
         summary["seen"] += 1
         email = (ea.get("email") or "").strip().lower()
@@ -1466,39 +1545,66 @@ def _poolwatch_cycle() -> dict[str, Any]:
         if not acc:
             summary["skipped"] += 1
             continue
-        # 只复活在团席位的号：已下车（kicked/canceled/failed）或无席位的号救回来也是
-        # free，推回付费分组只会成为死席位 —— 直接排除
         if not _email_in_team(email):
             summary["skipped"] += 1
-            summary.setdefault("offteam", 0)
-            summary["offteam"] += 1
+            summary["offteam"] = summary.get("offteam", 0) + 1
             continue
         aid = acc["id"]
-        with _pw_lock:
-            if aid in _pw_inflight:
-                summary["inflight"] += 1
+        ent = st.setdefault(aid, {})
+        if ent.get("job"):
+            summary["inflight"] += 1
+            continue
+
+        # 授权已成功但推回失败 → 只补推，不重新授权
+        if ent.get("push"):
+            try:
+                if _pw_try_push(acc, summary):
+                    ent.clear()
+                    ent["cool"] = now
+                    dirty = True
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            ent["push_n"] = int(ent.get("push_n") or 0) + 1
+            dirty = True
+            if ent["push_n"] < 6:
+                summary["skipped"] += 1
                 continue
-            cnt, last_fail = _pw_failcount.get(aid, (0, 0))
-            cool = _pw_cooldown.get(aid, 0)
-        # 推回后 2h 冷却：又进 error 说明大概率不是 token 问题，别空转
-        if now - cool < 7200:
+            # 补推 6 次都不行 —— 放弃补推，走回完整重授权路
+            ent.pop("push", None)
+            ent.pop("push_n", None)
+
+        if now - int(ent.get("cool") or 0) < 7200:
             summary["skipped"] += 1
             continue
-        # 连败熔断
-        if cnt >= 2 and now - last_fail < 86400:
+        if int(ent.get("hard") or 0) >= 2 and now - int(ent.get("hard_ts") or 0) < 86400:
             summary["skipped"] += 1
+            summary["breaker"] = summary.get("breaker", 0) + 1
             continue
-        # 直接完整重授权 —— 不碰本地 RT
+        if now < int(ent.get("next_retry") or 0):
+            summary["skipped"] += 1
+            summary["backoff"] = summary.get("backoff", 0) + 1
+            continue
         if not (acc.get("password") and acc.get("totp_secret")):
             summary["skipped"] += 1
             continue
         try:
             job_id = manager.submit(aid)
-            with _pw_lock:
-                _pw_inflight[aid] = job_id
+            ent["job"] = int(job_id)
+            dirty = True
             summary["reauth"] += 1
         except Exception as exc:  # noqa: BLE001
             summary["errors"].append(f"{email} 重授权提交失败: {str(exc)[:120]}")
+
+    # ── 阶段3：清扫坟墓（24h 无活动的空条目） ───────────────────────
+    for aid, ent in list(st.items()):
+        if not ent.get("job") and not ent.get("push") and not ent.get("tran"):
+            ref = max(int(ent.get("cool") or 0), int(ent.get("hard_ts") or 0), int(ent.get("next_retry") or 0))
+            if now - ref > 86400:
+                st.pop(aid, None)
+                dirty = True
+    if dirty or st:
+        _pw_save(st)
     return summary
 
 
@@ -1528,7 +1634,7 @@ def api_poolwatch_status():
         "enabled": db.get_setting("s2pool_watch", "0") == "1",
         "interval": db.get_setting("s2pool_interval", "5"),
         "last": _pw_last or json.loads(db.get_setting("s2pool_last", "{}") or "{}"),
-        "inflight": len(_pw_inflight),
+        "inflight": sum(1 for v in _pw_load().values() if v.get("job")),
     })
 
 
