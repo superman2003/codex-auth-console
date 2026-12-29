@@ -70,18 +70,34 @@ def health():
 
 
 # ------------------------------ accounts ----------------------------------
+def _owner_email_from_token(tok: str) -> str:
+    """从配置里的母号 token (JWT) profile claim 抠邮箱, 免关联账号库。"""
+    try:
+        import base64 as _b64
+        payload = tok.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        d = json.loads(_b64.urlsafe_b64decode(payload))
+        return (d.get("https://api.openai.com/profile", {}) or {}).get("email") or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 @app.get("/api/accounts")
 def api_list_accounts():
     accs = db.list_accounts()
     seat_map = db.team_seat_config_map()
     owners = {a.get("id"): a.get("email") or "" for a in accs}
+    cfg_tokens = {c.get("id"): c.get("token_override") or "" for c in db.team_list_configs()}
     out = []
     for a in accs:
         d = _public_account(a)
         m = seat_map.get((a.get("email") or "").lower())
         if m:
             d["team_config_name"] = m.get("config_name") or ""
-            d["team_owner_email"] = owners.get(m.get("owner_account_id"), "")
+            owner = owners.get(m.get("owner_account_id"), "")
+            if not owner:
+                owner = _owner_email_from_token(cfg_tokens.get(m.get("config_id"), ""))
+            d["team_owner_email"] = owner
         out.append(d)
     return jsonify(out)
 
