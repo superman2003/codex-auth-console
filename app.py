@@ -72,7 +72,18 @@ def health():
 # ------------------------------ accounts ----------------------------------
 @app.get("/api/accounts")
 def api_list_accounts():
-    return jsonify([_public_account(a) for a in db.list_accounts()])
+    accs = db.list_accounts()
+    seat_map = db.team_seat_config_map()
+    owners = {a.get("id"): a.get("email") or "" for a in accs}
+    out = []
+    for a in accs:
+        d = _public_account(a)
+        m = seat_map.get((a.get("email") or "").lower())
+        if m:
+            d["team_config_name"] = m.get("config_name") or ""
+            d["team_owner_email"] = owners.get(m.get("owner_account_id"), "")
+        out.append(d)
+    return jsonify(out)
 
 
 @app.post("/api/accounts")

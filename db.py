@@ -591,6 +591,24 @@ def team_list_configs() -> list[dict[str, Any]]:
     return [dict(r) for r in c.execute("SELECT * FROM team_configs ORDER BY id").fetchall()]
 
 
+def team_seat_config_map() -> dict[str, dict[str, Any]]:
+    """email(lower) -> 在役席位归属 {config_id, config_name, owner_account_id}"""
+    c = conn()
+    rows = c.execute(
+        "SELECT s.email AS email, s.config_id AS config_id, cfg.name AS config_name,"
+        " cfg.owner_account_id AS owner_account_id"
+        " FROM team_seats s JOIN team_configs cfg ON cfg.id = s.config_id"
+        " WHERE s.kicked_at = 0"
+    ).fetchall()
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        em = (r["email"] or "").lower()
+        if em and em not in out:
+            out[em] = {"config_id": r["config_id"], "config_name": r["config_name"],
+                       "owner_account_id": r["owner_account_id"]}
+    return out
+
+
 def team_get_config(config_id: int) -> Optional[dict[str, Any]]:
     c = conn()
     row = c.execute("SELECT * FROM team_configs WHERE id=?", (config_id,)).fetchone()

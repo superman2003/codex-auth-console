@@ -638,7 +638,7 @@ async function loadAccounts(force = false) {
         <td><input type="checkbox" class="acc-chk" data-id="${a.id}" style="width:auto"></td>
         <td><b>${esc(a.email)}</b><div class="muted mono" style="font-size:11px">#${a.id}${a.has_totp ? "" : ' · <span style="color:var(--yellow)">无2FA</span>'} · 代理: ${esc(a.proxy || "auto")}${a.rotate_sid ? " (轮换sid)" : ""}${a.last_proxy_ip ? " · 出口 " + esc(a.last_proxy_ip) : ""}</div></td>
         <td>${badge(a.status)}${healthBadge(a)}${a.error ? `<div class="muted" style="font-size:11px;max-width:260px">${esc(a.error)}</div>` : ""}</td>
-        <td>${esc(a.plan_type || "-")}<div class="muted mono" style="font-size:11px">${esc(a.chatgpt_account_id || "")}</div></td>
+        <td>${esc(a.plan_type || "-")}<div class="muted mono" style="font-size:11px" title="${esc(a.chatgpt_account_id || "")}">${a.team_config_name ? "配置: " + esc(a.team_config_name) : ""}${a.team_owner_email ? " · 母号: " + esc(a.team_owner_email) : ""}${!a.team_config_name && !a.team_owner_email ? esc(a.chatgpt_account_id || "") : ""}</div></td>
         <td class="mono" style="font-size:11px">${a.expires_at ? fmtTime(a.expires_at) + (a.token_expired ? "<br><span style='color:var(--red)'>已过期</span>" : "") : "-"}</td>
         <td><div class="actions">
           <button class="btn sm" onclick="authorizeOne(${a.id})">授权</button>
