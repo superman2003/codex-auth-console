@@ -65,7 +65,7 @@ def _sample_one(token: str, workspace_id: str, model: str, prompt: str,
 
 def run_fp_test(cfg: dict[str, Any], account: dict[str, Any], proxy_url: str,
                 log: Optional[Callable[[str], None]] = None,
-                rounds: int = 3) -> dict[str, Any]:
+                rounds: int = 3, model: str = "") -> dict[str, Any]:
     """对指定账号跑一轮指纹采样（默认 3 题并行），离线评分返回排名。"""
     log = log or (lambda _m: None)
     ws = (cfg.get("workspace_id") or "").strip()
@@ -73,16 +73,17 @@ def run_fp_test(cfg: dict[str, Any], account: dict[str, Any], proxy_url: str,
         raise FPError("配置没有 workspace_id")
     det = get_detector()
 
-    sess = _make_session(proxy_url)
-    try:
-        model = iqtest.pick_model(sess, account["access_token"], ws)
-    finally:
-        sess.close()
+    if not model:
+        sess = _make_session(proxy_url)
+        try:
+            model = iqtest.pick_model(sess, account["access_token"], ws)
+        finally:
+            sess.close()
     if not model:
         raise FPError("无法获取可用模型列表")
     log(f"指纹采样 {account['email']}，模型 {model}")
 
-    challenges = lmfpd.generate_challenges(max(1, min(rounds, 3)))
+    challenges = lmfpd.generate_challenges(max(1, min(rounds, 5)))
     t0 = time.time()
 
     def one(ch):
