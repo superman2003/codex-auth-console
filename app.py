@@ -241,6 +241,9 @@ def api_settings_get():
         "sub2api_key_set": bool(db.get_setting("sub2api_key", "")),
         "s2pool_watch": db.get_setting("s2pool_watch", "0") == "1",
         "s2pool_interval": db.get_setting("s2pool_interval", "5"),
+        "proxybind_enabled": db.get_setting("proxybind_enabled", "0") == "1",
+        "proxybind_template": db.get_setting("proxybind_template", ""),
+        "proxybind_count": db.proxy_binding_count(),
     })
 
 
@@ -263,6 +266,13 @@ def api_settings_set():
             db.set_setting("s2pool_interval", str(max(1, int(body.get("s2pool_interval") or 5))))
         except (TypeError, ValueError):
             pass
+    if "proxybind_enabled" in body:
+        db.set_setting("proxybind_enabled", "1" if body.get("proxybind_enabled") else "0")
+    if "proxybind_template" in body:
+        tpl = (body.get("proxybind_template") or "").strip()
+        if tpl and "{sid}" not in tpl:
+            return err(400, "代理模板必须包含 {sid} 占位符 —— 没有它无法保证一一对应不重复")
+        db.set_setting("proxybind_template", tpl)
     return jsonify({"ok": True, "default_proxy": db.default_proxy(),
                     "sub2api_url": db.get_setting("sub2api_url", ""),
                     "sub2api_key_set": bool(db.get_setting("sub2api_key", ""))})

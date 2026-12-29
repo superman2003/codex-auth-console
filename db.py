@@ -94,7 +94,15 @@ def _init(c: sqlite3.Connection) -> None:
             email TEXT NOT NULL DEFAULT '',
             message TEXT NOT NULL DEFAULT ''
         );
-        CREATE TABLE IF NOT EXISTS settings (
+        CREATE TABLE IF NOT EXISTS proxy_bindings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT UNIQUE NOT NULL,
+            sid TEXT UNIQUE NOT NULL,
+            proxy_id INTEGER NOT NULL DEFAULT 0,
+            proxy_url TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL DEFAULT 0
+        );
+                CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL DEFAULT ''
         );
@@ -683,3 +691,36 @@ def team_clear_logs(config_id: int) -> None:
         c = conn()
         c.execute("DELETE FROM team_logs WHERE config_id=?", (config_id,))
         c.commit()
+
+# ── 代理绑定（一一对应，sid 绝不重用） ─────────────────────────
+def proxy_binding_get(email: str) -> dict | None:
+    row = conn().execute("SELECT * FROM proxy_bindings WHERE email=?", ((email or "").strip().lower(),)).fetchone()
+    return dict(row) if row else None
+
+
+def proxy_binding_sid_used(sid: str) -> bool:
+    return conn().execute("SELECT 1 FROM proxy_bindings WHERE sid=?", (sid,)).fetchone() is not None
+
+
+def proxy_binding_upsert(email: str, sid: str, proxy_id: int, proxy_url: str) -> None:
+    email = (email or "").strip().lower()
+    conn().execute(
+        "INSERT INTO proxy_bindings(email, sid, proxy_id, proxy_url, created_at) VALUES(?,?,?,?,?)"
+        " ON CONFLICT(email) DO UPDATE SET sid=excluded.sid, proxy_id=excluded.proxy_id, proxy_url=excluded.proxy_url",
+        (email, sid, int(proxy_id or 0), proxy_url or "", int(time.time())))
+    conn().commit()
+
+
+def proxy_binding_set_proxy_id(email: str, proxy_id: int) -> None:
+    conn().execute("UPDATE proxy_bindings SET proxy_id=? WHERE email=?", (int(proxy_id), (email or "").strip().lower()))
+    conn().commit()
+
+
+def proxy_binding_count() -> int:
+    return int(conn().execute("SELECT COUNT(*) FROM proxy_bindings").fetchone()[0])
+
+
+def proxy_binding_list(limit: int = 500) -> list:
+    rows = conn().execute("SELECT * FROM proxy_bindings ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+    return [dict(r) for r in rows]
+

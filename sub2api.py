@@ -246,6 +246,76 @@ def _group_ids_for_email(email: str) -> list[int]:
     return gids
 
 
+def _parse_proxy_url(url: str) -> dict[str, Any]:
+    """socks5://user:pass@host:port → 拆成 sub2api 代理对象字段。"""
+    from urllib.parse import urlsplit, unquote
+    u = urlsplit(url.strip())
+    return {
+        "name": url.strip(),
+        "protocol": u.scheme or "socks5",
+        "host": u.hostname or "",
+        "port": int(u.port or 0),
+        "username": unquote(u.username or ""),
+        "password": unquote(u.password or ""),
+    }
+
+
+def create_proxy(url: str, timeout: float = 20.0) -> int:
+    """在 sub2api 创建代理对象，返回 proxy_id。"""
+    body = _parse_proxy_url(url)
+    if not body["host"] or not body["port"]:
+        raise Sub2APIError("代理 URL 缺 host/port")
+    resp = _session().post(f"{_base()}/api/v1/admin/proxies", headers=_headers(),
+                           json=body, timeout=timeout)
+    if resp.status_code not in (200, 201):
+        raise Sub2APIError(f"创建代理失败 HTTP {resp.status_code}: {resp.text[:200]}", resp.status_code)
+    data = resp.json()
+    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+        data = data["data"]
+    pid = data.get("id")
+    if not pid:
+        raise Sub2APIError("创建代理未返回 id")
+    return int(pid)
+
+
+def bind_account_proxy(account_id: int, proxy_id: int, timeout: float = 20.0) -> bool:
+    resp = _session().put(f"{_base()}/api/v1/admin/accounts/{int(account_id)}",
+                          headers=_headers(), json={"proxy_id": int(proxy_id)}, timeout=timeout)
+    return resp.status_code == 200
+
+
+def ensure_proxy_binding(email: str) -> tuple[int, str]:
+    """一一对应绑定：该邮箱已有绑定直接复用；否则取一个全新的 sid 建代理对象。
+    返回 (proxy_id, sid)。sid 永久不重用 —— 即使账号下车注销，记录也保留。"""
+    import random as _rnd
+    import string as _st
+    email = (email or "").strip().lower()
+    row = db.proxy_binding_get(email)
+    if row and row.get("proxy_id"):
+        return int(row["proxy_id"]), row["sid"]
+    sid = row["sid"] if row else ""
+    if not sid:
+        for _ in range(20):
+            cand = "s2a" + "".join(_rnd.choices(_st.ascii_lowercase + _st.digits, k=10))
+            if not db.proxy_binding_sid_used(cand):
+                sid = cand
+                break
+        if not sid:
+            raise Sub2APIError("无法分配唯一 sid")
+    tpl = db.get_setting("proxybind_template", "").strip() or DEFAULT_PROXY_TEMPLATE
+    url = tpl.replace("{sid}", sid)
+    pid = create_proxy(url)
+    db.proxy_binding_upsert(email, sid, pid, url)
+    return pid, sid
+
+
+DEFAULT_PROXY_TEMPLATE = "socks5://qa7i1173906-region-US-sid-{sid}-t-30:nefsqhqq@us.arxlabs.io:3010"
+
+
+def proxybind_enabled() -> bool:
+    return db.get_setting("proxybind_enabled", "0").strip() == "1"
+
+
 def auto_push_allowed(email: str) -> bool:
     """该邮箱所属席位所在的配置里，是否有开启「自动推送」的（拿 token 与推送解耦的总开关）。"""
     email = (email or "").strip().lower()
@@ -274,6 +344,21 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
             reactivate_account(email)
         except Exception:  # noqa: BLE001
             pass
+        # 一一对应代理绑定：每号独享一个出口 IP（sid 终身制不重用）
+        if proxybind_enabled():
+            try:
+                pid, sid = ensure_proxy_binding(email)
+                aid = find_account_id(email)
+                if aid and bind_account_proxy(aid, pid):
+                    for cfg in db.team_list_configs():
+                        if db.team_find_seat(int(cfg["id"]), email):
+                            db.team_log(int(cfg["id"]), "proxy_bind", email, f"绑定代理#{pid} sid={sid}")
+                            break
+            except Exception as e:  # noqa: BLE001
+                for cfg in db.team_list_configs():
+                    if db.team_find_seat(int(cfg["id"]), email):
+                        db.team_log(int(cfg["id"]), "proxy_bind_fail", email, str(e)[:120])
+                        break
     for cfg in db.team_list_configs():
         if set(cfg_group_ids(cfg)) & set(gids) and db.team_find_seat(int(cfg["id"]), email):
             db.team_log(int(cfg["id"]), "sub2api_push", email,
