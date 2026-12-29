@@ -1708,8 +1708,19 @@ async function loadPoolwatchStatus() {
     if (!d.last || !d.last.at) { el.textContent = d.enabled ? "已开启 · 尚未运行" : ""; return; }
     const t = new Date(d.last.at * 1000).toLocaleTimeString();
     const l = d.last;
-    el.textContent = `上轮 ${t}：扫描${l.seen||0} 推回${l.pushed||0} 重授权${l.reauth||0} 在飞${d.inflight||0} 跳过${l.skipped||0}` +
-      (l.errors && l.errors.length ? ` · 错误${l.errors.length}` : "");
+    const parts = [`发现 ${l.seen||0} 个死号`];
+    if (l.reauth) parts.push(`救活中 ${l.reauth}`);
+    if (d.inflight) parts.push(`还在抢救 ${d.inflight}`);
+    if (l.pushed) parts.push(`复活推回 ${l.pushed}`);
+    if (l.reactivated) parts.push(`恢复调度 ${l.reactivated}`);
+    if (l.backoff) parts.push(`退避待试 ${l.backoff}`);
+    if (l.breaker) parts.push(`熔断保护 ${l.breaker}`);
+    if (l.offteam) parts.push(`已下车不救 ${l.offteam}`);
+    if (l.skipped) parts.push(`跳过 ${l.skipped}`);
+    el.textContent = `上轮 ${t}：` + parts.join(" · ") +
+      (l.errors && l.errors.length ? ` · 异常 ${l.errors.length} 条` : "");
+    el.title = (l.errors || []).join("
+");
   } catch (e) {}
 }
 $("#s2pool-run").onclick = async () => {
@@ -1717,7 +1728,14 @@ $("#s2pool-run").onclick = async () => {
   try {
     const r = await api("/api/sub2api/poolwatch/run", { method: "POST", body: "{}" });
     const l = r.result;
-    $("#s2pool-status").textContent = `完成：扫描${l.seen} 推回${l.pushed} 重授权${l.reauth} 在飞${l.inflight} 跳过${l.skipped}` +
+    const ps = [`发现 ${l.seen} 个死号`];
+    if (l.reauth) ps.push(`救活中 ${l.reauth}`);
+    if (l.inflight) ps.push(`还在抢救 ${l.inflight}`);
+    if (l.pushed) ps.push(`复活推回 ${l.pushed}`);
+    if (l.backoff) ps.push(`退避待试 ${l.backoff}`);
+    if (l.offteam) ps.push(`已下车不救 ${l.offteam}`);
+    if (l.skipped) ps.push(`跳过 ${l.skipped}`);
+    $("#s2pool-status").textContent = "本轮：" + ps.join(" · ") +
       (l.errors && l.errors.length ? ` · ${esc(l.errors[0])}` : "");
   } catch (e) { $("#s2pool-status").textContent = "失败: " + e.message; }
 };
