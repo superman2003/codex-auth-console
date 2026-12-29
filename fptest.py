@@ -83,7 +83,7 @@ def run_fp_test(cfg: dict[str, Any], account: dict[str, Any], proxy_url: str,
         raise FPError("无法获取可用模型列表")
     log(f"指纹采样 {account['email']}，模型 {model}")
 
-    challenges = lmfpd.generate_challenges(max(1, min(rounds, 5)))
+    challenges = lmfpd.generate_challenges(max(1, min(rounds, 3)))
     t0 = time.time()
 
     def one(ch):
