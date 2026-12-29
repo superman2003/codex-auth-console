@@ -175,6 +175,16 @@ def find_account_id(email: str, timeout: float = 15.0) -> Optional[int]:
     return None
 
 
+def set_schedulable(account_id: int, timeout: float = 15.0) -> bool:
+    """POST /accounts/:id/schedulable 显式开调度。scope key 也放行此端点。"""
+    try:
+        r = _session().post(f"{_base()}/api/v1/admin/accounts/{int(account_id)}/schedulable",
+                            headers=_headers(), json={"schedulable": True}, timeout=timeout)
+        return r.status_code == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def reactivate_account(email: str, timeout: float = 15.0) -> bool:
     """复活推回后把 error 状态的账号翻回 active（只翻 error，不动别的状态）。"""
     aid = find_account_id(email, timeout=timeout)
@@ -390,12 +400,18 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
                     break
     res = import_sessions([_export_for_account(acc)], gids, proxy_id=pid or None)
     # 双保险：导入后显式恢复调度开关 —— sub2api 的 error 翻转/某些更新路径会连坐
-    # schedulable=false 且不回弹，而普通 PUT 会静默吞掉这个字段，必须走专用端点
+    # schedulable=false 且不回弹。import 响应 items 自带 account_id,
+    # 直接 POST /schedulable —— scope key 无 accounts 读权限也能走通
     if res.get("created") or res.get("updated"):
         try:
             reactivate_account(email)
         except Exception:  # noqa: BLE001
             pass
+        for item in (res.get("items") or []):
+            iid = item.get("account_id")
+            if iid:
+                set_schedulable(iid)
+                break
         if pid:
             try:
                 aid = find_account_id(email)  # key 无读权限时返回 None, 静默跳过
