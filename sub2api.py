@@ -267,6 +267,13 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
     if not gids:
         return None
     res = import_sessions([_export_for_account(acc)], gids)
+    # 双保险：导入后显式恢复调度开关 —— sub2api 的 error 翻转/某些更新路径会连坐
+    # schedulable=false 且不回弹，而普通 PUT 会静默吞掉这个字段，必须走专用端点
+    if res.get("created") or res.get("updated"):
+        try:
+            reactivate_account(email)
+        except Exception:  # noqa: BLE001
+            pass
     for cfg in db.team_list_configs():
         if set(cfg_group_ids(cfg)) & set(gids) and db.team_find_seat(int(cfg["id"]), email):
             db.team_log(int(cfg["id"]), "sub2api_push", email,
