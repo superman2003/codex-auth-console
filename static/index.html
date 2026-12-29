@@ -247,9 +247,8 @@ input, textarea, select { caret-color: var(--color-accent); }
         <span id="s2pool-status" class="muted" style="font-size:12.5px"></span>
       </div>
       <div class="row" style="margin-top:10px;align-items:center;gap:12px;flex-wrap:wrap">
-        <label class="chk-label" title="推送账号入池时, 从代理模板生成独占 sid 的代理对象并绑定, 每号一个出口 IP, sid 终身制绝不重用"><input type="checkbox" id="pxbind-enable"> 一一对应代理绑定（每号独占出口 IP，绝不重复）</label>
-        <div class="field" style="flex:1 1 420px;margin:0"><label>代理模板（{sid} 为独占会话占位符）</label>
-          <input id="pxbind-template" placeholder="socks5://user-sid-{sid}-t-30:pass@host:port" /></div>
+        <label class="chk-label" title="推送账号入池时, 从 sub2api 代理池拿一个闲置代理独占绑定, 每号一个出口 IP, 绝不重用; 池子无闲置则不绑定"><input type="checkbox" id="pxbind-enable"> 一一对应代理绑定（每号独占出口 IP，绝不重复）</label>
+        <div class="field" style="flex:1 1 420px;margin:0">
         <span id="pxbind-count" class="muted" style="font-size:12.5px"></span>
       </div>
       <div id="s2-result" class="muted" style="margin-top:8px;font-size:12.5px"></div>
@@ -1676,7 +1675,6 @@ async function loadS2Settings() {
     const st = await api("/api/settings");
     if (st.sub2api_url) $("#s2-url").value = st.sub2api_url;
     $("#pxbind-enable").checked = !!st.proxybind_enabled;
-    if (st.proxybind_template) $("#pxbind-template").value = st.proxybind_template;
     $("#pxbind-count").textContent = st.proxybind_count ? `已绑定 ${st.proxybind_count} 个` : "";
     if (st.sub2api_key_set) $("#s2-key").placeholder = "已设置（留空不改）";
     $("#s2pool-watch").checked = !!st.s2pool_watch;
@@ -1754,7 +1752,7 @@ $("#s2-save").onclick = async () => {
     await api("/api/settings", { method: "POST", body: JSON.stringify({
       sub2api_url: $("#s2-url").value.trim(), sub2api_key: $("#s2-key").value.trim(),
       s2pool_watch: $("#s2pool-watch").checked, s2pool_interval: +$("#s2pool-interval").value || 5,
-      proxybind_enabled: $("#pxbind-enable").checked, proxybind_template: $("#pxbind-template").value.trim() }) });
+      proxybind_enabled: $("#pxbind-enable").checked }) });
     $("#s2-result").innerHTML = `<span style="color:var(--green)">已保存</span>`;
     loadS2Groups(true);
   } catch (e) { $("#s2-result").innerHTML = `<span style="color:var(--red)">保存失败: ${esc(e.message)}</span>`; }

@@ -307,8 +307,6 @@ def bind_account_proxy(account_id: int, proxy_id: int, timeout: float = 20.0) ->
 def ensure_proxy_binding(email: str) -> tuple[int, str]:
     """一一对应绑定：该邮箱已有绑定直接复用；否则取一个全新的 sid 建代理对象。
     返回 (proxy_id, sid)。sid 永久不重用 —— 即使账号下车注销，记录也保留。"""
-    import random as _rnd
-    import string as _st
     email = (email or "").strip().lower()
     row = db.proxy_binding_get(email)
     if row and row.get("proxy_id"):
@@ -325,21 +323,8 @@ def ensure_proxy_binding(email: str) -> tuple[int, str]:
             continue
         db.proxy_binding_upsert(email, f"pool#{pxid}", pxid, px.get("name") or "")
         return pxid, f"pool#{pxid}"
-    # 池子空了 → 按模板现造（无限兜底）
-    sid = row["sid"] if row else ""
-    if not sid or sid.startswith("pool#"):
-        for _ in range(20):
-            cand = "s2a" + "".join(_rnd.choices(_st.ascii_lowercase + _st.digits, k=10))
-            if not db.proxy_binding_sid_used(cand):
-                sid = cand
-                break
-        if not sid:
-            raise Sub2APIError("无法分配唯一 sid")
-    tpl = db.get_setting("proxybind_template", "").strip() or DEFAULT_PROXY_TEMPLATE
-    url = tpl.replace("{sid}", sid)
-    pid = create_proxy(url)
-    db.proxy_binding_upsert(email, sid, pid, url)
-    return pid, sid
+    # 池子空了 → 不绑定（裸推, 不造新代理）
+    return 0, ""
 
 
 DEFAULT_PROXY_TEMPLATE = "socks5://qa7i1173906-region-US-sid-{sid}-t-30:nefsqhqq@us.arxlabs.io:3010"
@@ -381,8 +366,8 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
         if proxybind_enabled():
             try:
                 pid, sid = ensure_proxy_binding(email)
-                aid = find_account_id(email)
-                if aid and bind_account_proxy(aid, pid):
+                aid = find_account_id(email) if pid else 0
+                if aid and pid and bind_account_proxy(aid, pid):
                     for cfg in db.team_list_configs():
                         if db.team_find_seat(int(cfg["id"]), email):
                             db.team_log(int(cfg["id"]), "proxy_bind", email, f"绑定代理#{pid} sid={sid}")
