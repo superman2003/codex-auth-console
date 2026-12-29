@@ -1719,8 +1719,7 @@ async function loadPoolwatchStatus() {
     if (l.skipped) parts.push(`跳过 ${l.skipped}`);
     el.textContent = `上轮 ${t}：` + parts.join(" · ") +
       (l.errors && l.errors.length ? ` · 异常 ${l.errors.length} 条` : "");
-    el.title = (l.errors || []).join("
-");
+    el.title = (l.errors || []).join("\n");
   } catch (e) {}
 }
 $("#s2pool-run").onclick = async () => {
