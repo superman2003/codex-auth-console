@@ -322,7 +322,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <label class="chk-label"><input type="checkbox" id="t-enabled" checked> 启用调度</label>
         <label class="chk-label" title="总开关：任何途径邀请成功后都自动登录子号接受邀请、重登团队空间出 token 并推送 sub2api。默认关 —— 只邀请不授权"><input type="checkbox" id="t-autopipe"> 自动接受+授权+推送</label>
         <div class="field" style="flex:0 0 230px"><label>sub2api 分组（勾选，可多选）</label>
-          <div id="t-s2group" style="max-height:76px;overflow-y:auto;border:1px solid var(--border,#444);border-radius:6px;padding:4px 8px;font-size:12.5px;line-height:1.9"></div></div>
+          <div id="t-s2group" style="max-height:300px;min-width:420px;overflow-y:auto;border:1px solid var(--border,#444);border-radius:6px;padding:8px 12px;font-size:14px;line-height:2.1"></div></div>
         <label class="chk-label" title="总开关：pipeline 拿到 token / 401 复活后自动推送到所选分组。默认关 —— 拿 token 和推送解耦，可随时手动推"><input type="checkbox" id="t-autopush"> 自动推送 sub2api</label>
         <button class="btn" id="team-save" type="button">保存</button>
       </div>
