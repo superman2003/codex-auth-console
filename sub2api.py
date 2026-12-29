@@ -317,7 +317,9 @@ def ensure_proxy_binding(email: str) -> tuple[int, str]:
             resp = _session().get(f"{_base()}/api/v1/admin/accounts/{int(aid)}",
                                   headers=_headers(), timeout=15)
             if resp.status_code == 200:
-                cur = int((resp.json() or {}).get("proxy_id") or 0)
+                body = resp.json() or {}
+                data = body.get("data") if isinstance(body.get("data"), dict) else body
+                cur = int(data.get("proxy_id") or 0)
                 if cur:
                     return cur, f"already#{cur}"
         except Exception:  # noqa: BLE001
