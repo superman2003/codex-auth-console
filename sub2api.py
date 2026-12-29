@@ -84,6 +84,7 @@ def import_sessions(exports: list[dict[str, Any]], group_ids: list[int],
         "update_existing": bool(update_existing),
         "priority": 1,
         "concurrency": 10,
+        "schedulable": True,
     }
     if group_ids:
         body["group_ids"] = [int(g) for g in group_ids]
