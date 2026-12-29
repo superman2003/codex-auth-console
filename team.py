@@ -841,6 +841,27 @@ class TeamScheduler:
             db.team_log(cfg_id, action, email, msg)
             active_n = max(0, active_n - 1)
 
+        # 3.5) pipeline 瞬时故障自动重试（sentinel断流/SSL/超时类）：退避 2m→4m→8m→16m→30m，最多 5 次
+        for seat in seats:
+            if (seat.get('pipeline_status') or '') != 'failed' or seat['status'] not in ('invited', 'active'):
+                continue
+            msg = seat.get('pipeline_msg') or ''
+            if not _is_transient_pipeline_error(msg):
+                continue
+            key = (cfg_id, int(seat['id']))
+            cnt, nxt = _pl_retry.get(key, (0, 0))
+            if cnt >= 5 or now < nxt:
+                continue
+            try:
+                import pipeline as pipeline_mod
+                if pipeline_mod.is_running(cfg_id, seat['email']):
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            _pl_retry[key] = (cnt + 1, now + min(120 * (2 ** cnt), 1800))
+            db.team_log(cfg_id, 'pipeline_retry', seat['email'], f'瞬时故障自动重试 第{cnt + 1}次/共5次: {msg[:100]}')
+            _maybe_trigger_pipeline(cfg, seat['email'], force=True)
+
         # 4) 自动补位：槽位未满则邀请队列中的下一个
         if cfg.get("auto_refill", 1) and cfg.get("seat_limit") and int(cfg["seat_limit"]) > 0:
             seats = db.team_list_seats(cfg_id)
@@ -954,6 +975,19 @@ def _is_transient_invite_error(msg: str) -> bool:
     keys = ["另一项订阅更新", "being processed", "try again", "rate limit", "too many",
             "500", "502", "503", "504", "timeout", "temporarily"]
     return any(k in low for k in keys)
+
+_pl_retry: dict = {}  # (cfg_id, seat_id) -> (已试次数, 下次重试ts) —— pipeline 瞬时故障退避
+
+_PL_TRANSIENT_KEYS = ('sentinel', 'ssl', 'eof', 'timeout', 'timed out', 'connection', 'aborted',
+                      'reset', '10053', '10054', '10060', '502', '503', '504', 'max retries', 'proxy',
+                      'tunnel', 'network', 'unreachable', 'broken pipe', 'refused', 'temporarily',
+                      'remote end closed', 'bad gateway')
+
+
+def _is_transient_pipeline_error(msg: str) -> bool:
+    low = (msg or '').lower()
+    return any(k in low for k in _PL_TRANSIENT_KEYS)
+
 
 def _renewal_count(capacity: list[dict[str, Any]], seat_type: str) -> int:
     """该席位类型在续费时的目标数量（renewal_requested ?? paid），与官方 UI 一致。"""

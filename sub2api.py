@@ -83,7 +83,7 @@ def import_sessions(exports: list[dict[str, Any]], group_ids: list[int],
         "contents": [json.dumps(e, ensure_ascii=False) for e in exports],
         "update_existing": bool(update_existing),
         "priority": 1,
-        "concurrency": 10,
+        "concurrency": 40,
         "schedulable": True,
     }
     if group_ids:
