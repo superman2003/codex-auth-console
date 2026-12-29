@@ -321,8 +321,8 @@ input, textarea, select { caret-color: var(--color-accent); }
         <label class="chk-label"><input type="checkbox" id="t-fromaccept" checked> TTL 从接受开始</label>
         <label class="chk-label"><input type="checkbox" id="t-enabled" checked> 启用调度</label>
         <label class="chk-label" title="总开关：任何途径邀请成功后都自动登录子号接受邀请、重登团队空间出 token 并推送 sub2api。默认关 —— 只邀请不授权"><input type="checkbox" id="t-autopipe"> 自动接受+授权+推送</label>
-        <div class="field" style="flex:0 0 230px"><label>sub2api 分组（勾选，可多选）</label>
-          <div id="t-s2group" style="max-height:300px;min-width:420px;overflow-y:auto;border:1px solid var(--border,#444);border-radius:6px;padding:8px 12px;font-size:14px;line-height:2.1"></div></div>
+        <div class="field" style="flex:1 1 100%"><label>sub2api 分组（勾选，可多选）</label>
+          <div id="t-s2group" style="max-height:320px;overflow-y:auto;border:1px solid var(--border,#444);border-radius:6px;padding:8px 12px;font-size:13.5px;line-height:2"></div></div>
         <label class="chk-label" title="总开关：pipeline 拿到 token / 401 复活后自动推送到所选分组。默认关 —— 拿 token 和推送解耦，可随时手动推"><input type="checkbox" id="t-autopush"> 自动推送 sub2api</label>
         <button class="btn" id="team-save" type="button">保存</button>
       </div>
@@ -1681,9 +1681,16 @@ async function loadS2Groups(quiet) {
     S2_GROUPS = d.groups || [];
     const box = $("#t-s2group");
     const cur = Array.from(document.querySelectorAll("#t-s2group input[type=checkbox]:checked")).map(cb => cb.value);
-    box.innerHTML = S2_GROUPS.map(g =>
-      `<label style="display:block;cursor:pointer;white-space:nowrap"><input type="checkbox" value="${g.id}" ${cur.includes(String(g.id)) ? "checked" : ""}> ${esc(g.name)} (#${g.id})</label>`
-    ).join("") || `<span class="muted">（先保存 sub2api 连接再拉分组）</span>`;
+    const byPlat = {};
+    S2_GROUPS.forEach(g => { (byPlat[g.platform || "other"] = byPlat[g.platform || "other"] || []).push(g); });
+    const plats = Object.keys(byPlat).sort((a, b) => (a === "openai" ? -1 : b === "openai" ? 1 : a.localeCompare(b)));
+    box.innerHTML = plats.map(p => {
+      const items = byPlat[p].map(g =>
+        `<label style="display:block;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><input type="checkbox" value="${g.id}" ${cur.includes(String(g.id)) ? "checked" : ""}> ${esc(g.name)} (#${g.id})</label>`
+      ).join("");
+      const head = `<div style="grid-column:1/-1;margin:6px 0 2px;padding:2px 6px;font-weight:600;font-size:12.5px;color:var(--blue,#7ab3ff);border-bottom:1px solid var(--border,#444)">${esc(p.toUpperCase())} (${byPlat[p].length})</div>`;
+      return head + `<div style="display:grid;grid-template-columns:1fr 1fr;column-gap:18px">${items}</div>`;
+    }).join("") || `<span class="muted">（先保存 sub2api 连接再拉分组）</span>`;
     const cfgNow = teamCfgById(currentTeamId);
     if (cfgNow) {
       const gids = String(cfgNow.sub2api_group_ids || cfgNow.sub2api_group_id || "").split(",").map(s => s.trim()).filter(Boolean);
