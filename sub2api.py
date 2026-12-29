@@ -305,25 +305,32 @@ def bind_account_proxy(account_id: int, proxy_id: int, timeout: float = 20.0) ->
 
 
 def ensure_proxy_binding(email: str) -> tuple[int, str]:
-    """一一对应绑定：该邮箱已有绑定直接复用；否则取一个全新的 sid 建代理对象。
-    返回 (proxy_id, sid)。sid 永久不重用 —— 即使账号下车注销，记录也保留。"""
+    """一一对应绑定（无状态, sub2api 池自享真相）:
+    ① 账号在 sub2api 已有 proxy_id → 复用, 不动
+    ② 没有 → 从代理池拿第一个闲置的 (account_count=0 且 active) → 绑
+    ③ 池空 → 返回 (0,"") , 调用方裸推
+    返回 (proxy_id, 描述)。sub2api 的占用计数即占用台账, 本地不记账。"""
     email = (email or "").strip().lower()
-    row = db.proxy_binding_get(email)
-    if row and row.get("proxy_id"):
-        return int(row["proxy_id"]), row["sid"]
-    # 优先从 sub2api 代理池拿闲置现货：未被我们绑定过且账号占用数为 0
-    used_pids = {int(b["proxy_id"]) for b in db.proxy_binding_list(10000) if b.get("proxy_id")}
+    aid = find_account_id(email)
+    if aid:
+        try:
+            resp = _session().get(f"{_base()}/api/v1/admin/accounts/{int(aid)}",
+                                  headers=_headers(), timeout=15)
+            if resp.status_code == 200:
+                cur = int((resp.json() or {}).get("proxy_id") or 0)
+                if cur:
+                    return cur, f"already#{cur}"
+        except Exception:  # noqa: BLE001
+            pass
     for px in list_proxies():
         pxid = int(px.get("id") or 0)
-        if not pxid or pxid in used_pids:
+        if not pxid:
             continue
         if int(px.get("account_count") or 0) != 0:
             continue
         if (px.get("status") or "active") != "active":
             continue
-        db.proxy_binding_upsert(email, f"pool#{pxid}", pxid, px.get("name") or "")
-        return pxid, f"pool#{pxid}"
-    # 池子空了 → 不绑定（裸推, 不造新代理）
+        return pxid, px.get("name") or f"pool#{pxid}"
     return 0, ""
 
 
