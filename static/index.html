@@ -899,7 +899,13 @@ async function loadTeamConfigs(keep) {
       ? teamConfigs.map(c => `<option value="${c.id}">#${c.id} ${esc(c.name || c.owner_email || c.workspace_id)}</option>`).join("")
       : `<option value="">（暂无配置）</option>`;
     if (teamConfigs.length) {
-      if (!keep || !teamConfigs.find(c => c.id === currentTeamId)) currentTeamId = teamConfigs[0].id;
+      if (!currentTeamId) {
+        const saved = +localStorage.getItem('team_last_cfg') || 0;
+        if (saved && teamConfigs.find(c => c.id === saved)) currentTeamId = saved;
+      }
+      if (!keep || !teamConfigs.find(c => c.id === currentTeamId)) {
+        if (!currentTeamId || !teamConfigs.find(c => c.id === currentTeamId)) currentTeamId = teamConfigs[0].id;
+      }
       sel.value = String(currentTeamId);
       fillTeamForm(teamCfgById(currentTeamId));
       await Promise.allSettled([loadTeamSnapshot(), loadTeamSeats(), loadTeamLogs(), loadIQLatest(), loadFPLatest(), loadBatchLatest()]);
@@ -912,7 +918,7 @@ async function loadTeamConfigs(keep) {
   } catch (e) { toast("加载 Team 配置失败: " + e.message); }
 }
 
-$("#team-select").onchange = (e) => { currentTeamId = +e.target.value || null; loadTeamConfigs(true); };
+$("#team-select").onchange = (e) => { currentTeamId = +e.target.value || null; if (currentTeamId) localStorage.setItem("team_last_cfg", String(currentTeamId)); loadTeamConfigs(true); };
 $("#team-new").onclick = () => { currentTeamId = null; $("#team-select").value = ""; fillTeamForm(null); $("#team-meta").textContent = "新建配置：填写后点保存"; };
 $("#team-save").onclick = async () => {
   const ttlH = parseFloat($("#t-ttl").value || "24");
@@ -1490,6 +1496,11 @@ $("#team-invite-btn").onclick = async () => {
   const ttlH = $("#team-invite-ttl").value;
   const body = { emails, auto_pipeline: $("#team-invite-autopipe").checked };
   if (ttlH !== "") body.ttl_seconds = Math.round(parseFloat(ttlH) * 3600);
+  const btn = $("#team-invite-btn");
+  btn.disabled = true;
+  const oldTxt = btn.textContent;
+  btn.textContent = "邀请中…";
+  toast(`已提交 ${emails.length} 个邀请，处理中（人多要几十秒，别重复点）…`, 4000);
   try {
     const r = await api(`/api/team/${currentTeamId}/invite`, { method: "POST", body: JSON.stringify(body) });
     const res = r.result || {};
@@ -1499,6 +1510,8 @@ $("#team-invite-btn").onclick = async () => {
     $("#team-invite-emails").value = "";
     await loadTeamSnapshot(); await loadTeamSeats(); await loadTeamLogs();
   } catch (e) { toast("邀请失败: " + e.message, 5000); }
+  btn.disabled = false;
+  btn.textContent = oldTxt;
 };
 $("#team-queue-btn").onclick = async () => {
   if (!currentTeamId) return toast("先选择/保存配置");
