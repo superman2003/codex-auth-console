@@ -278,6 +278,26 @@ def create_proxy(url: str, timeout: float = 20.0) -> int:
     return int(pid)
 
 
+def list_proxies(timeout: float = 20.0, max_pages: int = 5) -> list[dict[str, Any]]:
+    """拉 sub2api 代理池全部代理对象。"""
+    out: list[dict[str, Any]] = []
+    for page in range(1, max_pages + 1):
+        resp = _session().get(f"{_base()}/api/v1/admin/proxies", headers=_headers(),
+                              params={"page": page, "page_size": 100}, timeout=timeout)
+        if resp.status_code != 200:
+            break
+        data = resp.json()
+        if isinstance(data, dict) and isinstance(data.get("data"), dict):
+            data = data["data"]
+        items = (data.get("items") or data.get("proxies") or []) if isinstance(data, dict) else []
+        if not items:
+            break
+        out.extend(x for x in items if isinstance(x, dict))
+        if len(items) < 100:
+            break
+    return out
+
+
 def bind_account_proxy(account_id: int, proxy_id: int, timeout: float = 20.0) -> bool:
     resp = _session().put(f"{_base()}/api/v1/admin/accounts/{int(account_id)}",
                           headers=_headers(), json={"proxy_id": int(proxy_id)}, timeout=timeout)
@@ -293,8 +313,21 @@ def ensure_proxy_binding(email: str) -> tuple[int, str]:
     row = db.proxy_binding_get(email)
     if row and row.get("proxy_id"):
         return int(row["proxy_id"]), row["sid"]
+    # 优先从 sub2api 代理池拿闲置现货：未被我们绑定过且账号占用数为 0
+    used_pids = {int(b["proxy_id"]) for b in db.proxy_binding_list(10000) if b.get("proxy_id")}
+    for px in list_proxies():
+        pxid = int(px.get("id") or 0)
+        if not pxid or pxid in used_pids:
+            continue
+        if int(px.get("account_count") or 0) != 0:
+            continue
+        if (px.get("status") or "active") != "active":
+            continue
+        db.proxy_binding_upsert(email, f"pool#{pxid}", pxid, px.get("name") or "")
+        return pxid, f"pool#{pxid}"
+    # 池子空了 → 按模板现造（无限兜底）
     sid = row["sid"] if row else ""
-    if not sid:
+    if not sid or sid.startswith("pool#"):
         for _ in range(20):
             cand = "s2a" + "".join(_rnd.choices(_st.ascii_lowercase + _st.digits, k=10))
             if not db.proxy_binding_sid_used(cand):
