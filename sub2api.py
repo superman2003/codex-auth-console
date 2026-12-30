@@ -185,6 +185,16 @@ def set_schedulable(account_id: int, timeout: float = 15.0) -> bool:
         return False
 
 
+def clear_temp_unschedulable(account_id: int, timeout: float = 15.0) -> bool:
+    """DELETE /accounts/:id/temp-unschedulable 清 401 冷却期（需全权限 key；scope key 403 静默失败）。"""
+    try:
+        r = _session().delete(f"{_base()}/api/v1/admin/accounts/{int(account_id)}/temp-unschedulable",
+                              headers=_headers(), timeout=timeout)
+        return r.status_code == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def reactivate_account(email: str, timeout: float = 15.0) -> bool:
     """复活推回后把 error 状态的账号翻回 active（只翻 error，不动别的状态）。"""
     aid = find_account_id(email, timeout=timeout)
@@ -202,6 +212,7 @@ def reactivate_account(email: str, timeout: float = 15.0) -> bool:
     if r.status_code != 200:
         return False
     # error 转换会连坐 schedulable=false 且翻 active 不带回 —— 必须显式恢复调度开关
+    clear_temp_unschedulable(aid)
     r2 = _session().post(f"{_base()}/api/v1/admin/accounts/{aid}/schedulable", headers=_headers(),
                          json={"schedulable": True}, timeout=timeout)
     return r2.status_code == 200
@@ -410,6 +421,7 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
         for item in (res.get("items") or []):
             iid = item.get("account_id")
             if iid:
+                clear_temp_unschedulable(iid)
                 set_schedulable(iid)
                 break
         if pid:
