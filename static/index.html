@@ -1077,12 +1077,13 @@ async function payExecute(qty, expectMinor) {
   const useNew = $("#pay-use-newcard").checked;
   try {
     if (useNew) {
-      const exp = ($("#pc-exp").value || "").split("/");
+      const rawExp = ($("#pc-exp").value || "").replace(/[^\d]/g, "");
+      const exp = rawExp.length === 4 ? [rawExp.slice(0, 2), rawExp.slice(2)] : ($("#pc-exp").value || "").split("/");
       const card = { number: $("#pc-number").value, cvc: $("#pc-cvc").value,
         exp_month: exp[0] || "", exp_year: exp[1] || "", name: $("#pc-name").value,
         line1: $("#pc-line1").value, city: $("#pc-city").value, state: $("#pc-state").value,
         postal_code: $("#pc-postal").value, country: $("#pc-country").value };
-      if (!card.number || !card.cvc || exp.length !== 2) throw new Error("卡信息不完整");
+      if (!card.number || !card.cvc || exp.length !== 2 || !exp[0] || !exp[1]) throw new Error("卡信息不完整");
       await api("/api/settings", { method: "POST", body: JSON.stringify({ pay_card: card }) });
     }
     const d = await api(`/api/team/${currentTeamId}/pay/execute`, { method: "POST",
