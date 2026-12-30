@@ -180,8 +180,10 @@ input, textarea, select { caret-color: var(--color-accent); }
     <button data-tab="accounts" class="active" type="button">账号授权</button>
     <button data-tab="quick" type="button">快速登录</button>
     <button data-tab="team" type="button">Team 控制台</button>
+    <button data-tab="vault" type="button">子号保险库</button>
     <button data-tab="master" type="button">母号到期查询</button>
     <button data-tab="jobs" type="button">任务日志</button>
+    <button data-tab="revive" type="button">复活日志</button>
     <button data-tab="export" type="button">导出 / 刷新</button>
   </nav>
 </header>
@@ -307,6 +309,41 @@ input, textarea, select { caret-color: var(--color-accent); }
     </div>
   </section>
 
+  <!-- 复活日志 -->
+  <section id="tab-revive" class="sheet hidden">
+    <div class="blk">
+      <div class="blkhead"><h2>授权 / 推送 / 复活日志</h2><span class="muted">每5秒自动刷新 · <input type="checkbox" id="rv-auto" checked> 自动</span></div>
+      <div class="row"><div class="field" style="flex:0 0 300px"><input id="rv-filter" placeholder="过滤邮箱/配置/动作…" /></div><span class="muted" id="rv-count"></span></div>
+      <div id="rv-list" style="margin-top:8px;max-height:600px;overflow-y:auto;font-size:12.5px"></div>
+    </div>
+  </section>
+
+  <!-- 子号保险库 -->
+  <section id="tab-vault" class="sheet hidden">
+    <div class="blk">
+      <div class="blkhead"><h2>保险库查询</h2><span class="muted" id="v-count"></span></div>
+      <div class="row" style="align-items:flex-end">
+        <div class="field" style="flex:1 1 320px"><label>邮箱</label><input id="v-email" placeholder="输入邮箱回车查询" /></div>
+        <button class="btn" id="btn-v-search" type="button">查询</button>
+        <button class="btn secondary" id="btn-v-mailcode" type="button" disabled>取邮箱验证码</button>
+      </div>
+      <div id="v-detail" style="margin-top:14px"></div>
+    </div>
+
+    <div class="blk">
+      <div class="blkhead"><h2>批量入库（仅存档，不登录）</h2></div>
+      <div class="field"><textarea id="v-import" rows="5" style="width:100%;font-family:monospace;font-size:12.5px" placeholder="email----密码----2FA[----接码url]，每行一个"></textarea></div>
+      <button class="btn" id="btn-v-import" type="button">导入保险库</button>
+      <span id="v-import-result" class="muted" style="margin-left:10px"></span>
+    </div>
+
+    <div class="blk">
+      <div class="blkhead"><h2>全部存档</h2><span class="muted">点击行载入查询框</span></div>
+      <div class="field"><input id="v-filter" placeholder="过滤邮箱…" style="max-width:300px" /></div>
+      <div id="v-list" style="margin-top:10px;max-height:420px;overflow-y:auto"></div>
+    </div>
+  </section>
+
   <!-- Team 控制台 -->
   <section id="tab-team" class="sheet hidden">
     <div class="blk">
@@ -390,7 +427,8 @@ input, textarea, select { caret-color: var(--color-accent); }
       <div class="toolbar"><h2>Team 日志</h2><span class="spacer"></span>
         <button class="btn ghost sm" id="team-log-refresh" type="button">刷新</button>
         <button class="btn danger sm" id="team-log-clear" type="button">清空</button></div>
-      <div class="logview" id="team-log-view">暂无日志</div>
+      <div style="display:flex;justify-content:flex-end;margin-bottom:4px"><label class="chk-label" style="font-size:12px"><input type="checkbox" id="t-log-full"> 含授权/推送细节</label></div>
+<div class="logview" id="team-log-view">暂无日志</div>
     </div>
   </section>
 
@@ -630,10 +668,13 @@ window.mqDel = async (id) => {
 // ---------------- tabs ----------------// ---------------- tabs ----------------
 $$(".tabs button").forEach(b => b.onclick = () => {
   $$(".tabs button").forEach(x => x.classList.toggle("active", x === b));
-  for (const id of ["accounts", "quick", "team", "jobs", "export", "master"]) $("#tab-" + id).classList.toggle("hidden", id !== b.dataset.tab);
+  for (const id of ["accounts", "quick", "team", "jobs", "export", "master", "vault", "revive"]) $("#tab-" + id).classList.toggle("hidden", id !== b.dataset.tab);
   if (b.dataset.tab === "jobs") { loadJobs(); startJobsPoll(); } else stopJobsPoll();
   if (b.dataset.tab === "team") { loadTeamConfigs(); startTeamPoll(); } else stopTeamPoll();
   if (b.dataset.tab === "master") mqLoad();
+  if (b.dataset.tab === "vault") vList();
+  if (b.dataset.tab === "revive") { rvLoad(); startRvPoll(); } else stopRvPoll();
+  if (b.dataset.tab !== "vault" && _vTotpTimer) { clearInterval(_vTotpTimer); _vTotpTimer = null; }
 });
 
 // ---------------- accounts ----------------
@@ -822,6 +863,99 @@ async function pollLi(tid) {
   }
 }
 if (document.querySelector("#btn-li")) renderLiGroups();
+
+// ── 子号保险库 ──
+let _vTotpTimer = null, _vMailBusy = false;
+async function vLookup(email) {
+  email = (email || "").trim().toLowerCase();
+  if (!email) return;
+  const d = await api("/api/vault/lookup?email=" + encodeURIComponent(email));
+  if (!d.found) { $("#v-detail").innerHTML = `<span class="muted">未找到 ${esc(email)} —— 可在下方批量入库</span>`; $("#btn-v-mailcode").disabled = true; return; }
+  $("#btn-v-mailcode").disabled = false;
+  $("#btn-v-mailcode").dataset.email = email;
+  const chan = d.mail_pickup_url ? "接码API" : (d.has_imap_mail ? "IMAP" : "CloudMail");
+  let html = `<table style="border-collapse:collapse;font-size:13.5px">
+    <tr><td class="muted" style="padding:4px 14px 4px 0">密码</td><td><code id="v-pw">${esc(d.password || "—")}</code> <button class="btn mini" onclick="copyRaw(document.getElementById('v-pw').textContent)">复制</button></td></tr>
+    <tr><td class="muted" style="padding:4px 14px 4px 0">2FA</td><td><span id="v-otp" style="font-size:20px;font-weight:700;letter-spacing:2px">…</span> <button class="btn mini" onclick="copyRaw(document.getElementById('v-otp').textContent)">复制</button> <span class="muted" id="v-otp-sec"></span></td></tr>
+    <tr><td class="muted" style="padding:4px 14px 4px 0">接码通道</td><td>${chan}</td></tr>
+    <tr><td class="muted" style="padding:4px 14px 4px 0">邮箱验证码</td><td><span id="v-mc" class="muted">点「取邮箱验证码」拉取</span></td></tr>
+    <tr><td class="muted" style="padding:4px 14px 4px 0">meta</td><td class="muted" style="font-size:12px">${esc(d.kind||"")} ${esc(d.plan_type||"")} ${esc(d.status||"")}</td></tr>
+  </table>`;
+  $("#v-detail").innerHTML = html;
+  if (_vTotpTimer) clearInterval(_vTotpTimer);
+  const tick = async () => {
+    try {
+      const t = await api("/api/vault/totp?email=" + encodeURIComponent(email));
+      if (t.ok) { $("#v-otp").textContent = t.code; $("#v-otp-sec").textContent = t.remaining + "s"; }
+      else $("#v-otp").textContent = t.error;
+    } catch (e) {}
+  };
+  tick(); _vTotpTimer = setInterval(tick, 3000);
+}
+$("#btn-v-search").onclick = () => vLookup($("#v-email").value);
+$("#v-email").addEventListener("keydown", e => { if (e.key === "Enter") vLookup(e.target.value); });
+$("#btn-v-mailcode").onclick = async (ev) => {
+  if (_vMailBusy) return;
+  const email = ev.target.dataset.email;
+  if (!email) return;
+  _vMailBusy = true; ev.target.disabled = true;
+  $("#v-mc").innerHTML = "等待中… (最长90s)";
+  try {
+    const r = await api("/api/vault/mailcode", {method: "POST", body: JSON.stringify({email})});
+    if (r.ok) $("#v-mc").innerHTML = `<b style="font-size:20px;letter-spacing:2px">${esc(r.code)}</b> <button class="btn mini" onclick="copyRaw('${esc(r.code)}')">复制</button>`;
+    else $("#v-mc").innerHTML = `<span style="color:var(--red,#f66)">${esc(r.error || "失败")}</span>`;
+  } catch (e) { $("#v-mc").textContent = String(e); }
+  _vMailBusy = false; ev.target.disabled = false;
+};
+$("#btn-v-import").onclick = async () => {
+  const lines = ($("#v-import").value || "").trim();
+  if (!lines) return;
+  const r = await api("/api/vault/import", {method: "POST", body: JSON.stringify({lines})});
+  $("#v-import-result").textContent = `新增${r.added} 更新${r.updated} 跳过${r.skipped}`;
+  vList();
+};
+let _vAll = [];
+async function vList() {
+  const d = await api("/api/vault/list");
+  _vAll = d.items || [];
+  $("#v-count").textContent = `共${d.total}个存档`;
+  vRenderList();
+}
+function vRenderList() {
+  const f = ($("#v-filter").value || "").trim().toLowerCase();
+  const rows = _vAll.filter(a => !f || a.email.includes(f)).slice(0, 300);
+  $("#v-list").innerHTML = rows.map(a =>
+    `<div style="font-size:13px;line-height:1.9;cursor:pointer;padding:2px 6px;border-bottom:1px solid var(--border,#333)" onclick="document.getElementById('v-email').value='${esc(a.email)}';vLookup('${esc(a.email)}')">
+      ${a.has_password ? "🔑" : "·"} ${a.has_totp ? "🔐" : "·"} ${a.has_mail ? "✉" : "·"} <code>${esc(a.email)}</code> <span class="muted">${esc(a.kind)} ${esc(a.plan_type)}</span>
+    </div>`).join("") || `<span class="muted">无匹配</span>`;
+}
+$("#v-filter").addEventListener("input", vRenderList);
+if (document.getElementById("t-log-full")) document.getElementById("t-log-full").onchange = loadTeamLogs;
+
+// ── 复活日志 ──
+let _rvTimer = null, _rvAll = [];
+async function rvLoad() {
+  try {
+    const logs = await api("/api/revive/logs?limit=400");
+    _rvAll = logs || [];
+    rvRender();
+  } catch (e) {}
+}
+function rvRender() {
+  const f = ($("#rv-filter").value || "").trim().toLowerCase();
+  const rows = _rvAll.filter(l => !f || (l.email||"").includes(f) || (l.cfg_name||"").toLowerCase().includes(f) || (l.action||"").includes(f));
+  $("#rv-count").textContent = `${rows.length}/${_rvAll.length} 条`;
+  const nearBottom = (()=>{const el=$("#rv-list");return el.scrollHeight-el.scrollTop-el.clientHeight<60})();
+  $("#rv-list").innerHTML = rows.map(l => {
+    const cls = l.action.includes("fail") ? 'style="color:var(--red,#f66)"' : (l.action==="sub2api_push" ? 'style="color:var(--green)"' : "");
+    return `<div style="line-height:1.8;border-bottom:1px solid var(--border,#333);padding:2px 4px"><span class="muted">[${fmtTime(l.ts)}]</span> <span ${cls}><b>${esc(l.action)}</b></span> <span class="muted">${esc(l.cfg_name||"cfg"+l.config_id)}</span> ${l.email ? `<code>${esc(l.email)}</code>` : ""} <span class="muted">${esc((l.message||"").slice(0,140))}</span></div>`;
+  }).join("") || `<span class="muted">暂无记录</span>`;
+  if (nearBottom) { const el=$("#rv-list"); el.scrollTop=el.scrollHeight; }
+}
+function startRvPoll() { stopRvPoll(); _rvTimer = setInterval(() => { if (document.getElementById("rv-auto").checked) rvLoad(); }, 5000); }
+function stopRvPoll() { if (_rvTimer) { clearInterval(_rvTimer); _rvTimer = null; } }
+$("#rv-filter").addEventListener("input", rvRender);
+
 $("#btn-quick").onclick = async () => {
   const body = { email: $("#q-email").value.trim(), password: $("#q-password").value, totp_secret: $("#q-totp").value.trim(),
     proxy: effectiveProxy($("#q-proxy").value, $("#q-rotate").checked).proxy,
@@ -1782,7 +1916,8 @@ $("#team-queue-help").onclick = () => openModal(`<h3>席位轮换说明</h3>
 async function loadTeamLogs() {
   if (!currentTeamId) return;
   try {
-    const logs = await api(`/api/team/${currentTeamId}/logs`);
+    const full = document.getElementById("t-log-full") && document.getElementById("t-log-full").checked ? "?full=1&limit=800" : "";
+    const logs = await api(`/api/team/${currentTeamId}/logs${full}`);
     const el = $("#team-log-view");
     // 服务端按 id DESC 返回 → 翻转为时间正序（执行日志从上往下读），同秒按 id 保证先后正确
     const asc = logs.slice().sort((a, b) => a.id - b.id);

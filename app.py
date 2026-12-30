@@ -212,6 +212,126 @@ def api_job(job_id: int):
     return jsonify(j)
 
 
+# ── 子号保险库: 查询/2FA/接码/导入 ─────────────────────────────
+def _vault_upsert(email: str, password: str = "", totp: str = "", mail_url: str = "",
+                  tokens: dict[str, Any] | None = None, kind: str = "") -> None:
+    """凭证沉淀: 任何流经系统的子号都进库, 已存在则补齐空字段。"""
+    email = (email or "").strip().lower()
+    if not email:
+        return
+    acc = db.find_account_by_email(email)
+    kw: dict[str, Any] = {}
+    if tokens:
+        kw.update(tokens)
+    if acc:
+        if password and not acc.get("password"):
+            kw["password"] = password
+        if totp and not acc.get("totp_secret"):
+            kw["totp_secret"] = totp
+        if mail_url and not acc.get("mail_pickup_url"):
+            kw["mail_pickup_url"] = mail_url
+        if kw:
+            db.update_account(int(acc["id"]), **kw)
+    else:
+        db.add_account({
+            "email": email, "password": password, "totp_secret": totp,
+            "proxy": "auto", "rotate_sid": 0, "prefer_workspace": "auto",
+            "kind": kind or "child", "mail_pickup_url": mail_url,
+        })
+
+
+@app.get("/api/vault/list")
+def api_vault_list():
+    q = (request.args.get("q") or "").strip().lower()
+    out = []
+    for a in db.list_accounts():
+        em = (a.get("email") or "").strip().lower()
+        if q and q not in em:
+            continue
+        out.append({
+            "id": a["id"], "email": em, "kind": a.get("kind") or "",
+            "plan_type": a.get("plan_type") or "", "status": a.get("status") or "",
+            "has_password": bool(a.get("password")), "has_totp": bool(a.get("totp_secret")),
+            "has_mail": bool(a.get("mail_pickup_url") or (a.get("mail_client_id") and a.get("mail_refresh_token"))),
+            "updated_at": int(a.get("updated_at") or 0),
+        })
+    out.sort(key=lambda x: x["updated_at"], reverse=True)
+    return jsonify({"total": len(out), "items": out[:500]})
+
+
+@app.get("/api/vault/lookup")
+def api_vault_lookup():
+    email = (request.args.get("email") or "").strip().lower()
+    acc = db.find_account_by_email(email)
+    if not acc:
+        return jsonify({"found": False})
+    return jsonify({
+        "found": True, "id": acc["id"], "email": email,
+        "password": acc.get("password") or "",
+        "totp_secret": acc.get("totp_secret") or "",
+        "mail_pickup_url": acc.get("mail_pickup_url") or "",
+        "has_imap_mail": bool(acc.get("mail_client_id") and acc.get("mail_refresh_token")),
+        "kind": acc.get("kind") or "", "plan_type": acc.get("plan_type") or "",
+        "status": acc.get("status") or "", "updated_at": int(acc.get("updated_at") or 0),
+    })
+
+
+@app.get("/api/vault/totp")
+def api_vault_totp():
+    email = (request.args.get("email") or "").strip().lower()
+    acc = db.find_account_by_email(email)
+    if not acc or not acc.get("totp_secret"):
+        return jsonify({"ok": False, "error": "无2FA密钥"})
+    try:
+        code = totp_now(acc["totp_secret"].replace(" ", ""))
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)[:80]})
+    return jsonify({"ok": True, "code": code, "remaining": 30 - int(time.time()) % 30})
+
+
+@app.post("/api/vault/mailcode")
+def api_vault_mailcode():
+    b = request.get_json(silent=True) or {}
+    email = (b.get("email") or "").strip().lower()
+    acc = db.find_account_by_email(email)
+    if not acc:
+        return jsonify({"ok": False, "error": "账号不在库"}), 404
+    import mail_provider
+    try:
+        code = mail_provider.wait_for_code_smart(dict(acc), timeout=90.0)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)[:150]})
+    if not code:
+        return jsonify({"ok": False, "error": "90秒内未取到验证码"})
+    return jsonify({"ok": True, "code": code})
+
+
+@app.post("/api/vault/import")
+def api_vault_import():
+    """纯入库不登录: 粘贴凭证行批量沉淀。"""
+    b = request.get_json(silent=True) or {}
+    added = updated = skipped = 0
+    bad = []
+    for raw in (b.get("lines") or "").splitlines():
+        raw = raw.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        cred = team_mod.parse_cred_line(raw)
+        if not cred or not cred.get("password"):
+            bad.append(raw[:50])
+            skipped += 1
+            continue
+        email = cred["email"].strip().lower()
+        existed = db.find_account_by_email(email)
+        _vault_upsert(email, cred["password"], (cred.get("totp") or "").replace(" ", ""),
+                      cred.get("mail_url") or "", kind="child")
+        if existed:
+            updated += 1
+        else:
+            added += 1
+    return jsonify({"added": added, "updated": updated, "skipped": skipped, "bad": bad[:10]})
+
+
 # ── 批量授权入池: 贴凭证 → 逐个登录 → session JSON 推 sub2api ──
 _LI_TASKS: dict[int, dict[str, Any]] = {}
 _LI_SEQ = [0]
@@ -236,6 +356,8 @@ def _li_worker(task: dict[str, Any], creds: list[dict], group_ids: list[int], pr
                     email_code_provider=lambda s=acc_stub: mail_provider.wait_for_code_smart(s))
             u = res.user
             now = int(time.time())
+            _vault_upsert(email, cred["password"], (cred.get("totp") or "").replace(" ", ""),
+                          cred.get("mail_url") or "", kind="child")
             exports.append(sub2api._export_for_account({
                 "email": email, "access_token": res.access_token,
                 "refresh_token": res.refresh_token, "id_token": res.id_token,
@@ -340,6 +462,11 @@ def api_login():
         return jsonify({"ok": False, "error": exc.to_dict(), "logs": logs}), 400
     except Exception as exc:  # noqa: BLE001
         return jsonify({"ok": False, "error": {"step": "proxy", "message": str(exc)}, "logs": logs}), 400
+    try:
+        _vault_upsert((body.get("email") or "").strip(), body.get("password", ""),
+                      (body.get("totp_secret") or "").replace(" ", ""), kind="child")
+    except Exception:  # noqa: BLE001
+        pass
     return jsonify({"ok": True, "tokens": res.raw, "export": res.to_export(), "user": res.user, "logs": logs, "egress_ip": egress_ip})
 
 
@@ -1374,7 +1501,13 @@ def api_team_run(cid: int):
 def api_team_logs(cid: int):
     if not db.team_get_config(cid):
         return err(404, "配置不存在")
-    return jsonify(db.team_logs(cid, int(request.args.get("limit", 500))))
+    return jsonify(db.team_logs(cid, int(request.args.get("limit", 500)),
+                                full=request.args.get("full") == "1"))
+
+
+@app.get("/api/revive/logs")
+def api_revive_logs():
+    return jsonify(db.revive_logs(int(request.args.get("limit", 400))))
 
 
 @app.delete("/api/team/<int:cid>/logs")

@@ -741,10 +741,28 @@ def team_log(config_id: int, action: str, email: str, message: str) -> None:
         c.commit()
 
 
-def team_logs(config_id: int, limit: int = 500) -> list[dict[str, Any]]:
+REVIVE_ACTIONS = ("pipeline", "pipeline_failed", "pipeline_retry", "sub2api_push", "revive")
+
+
+def team_logs(config_id: int, limit: int = 500, full: bool = False) -> list[dict[str, Any]]:
     c = conn()
-    return [dict(r) for r in c.execute(
-        "SELECT * FROM team_logs WHERE config_id=? ORDER BY id DESC LIMIT ?", (config_id, limit)).fetchall()]
+    q = "SELECT * FROM team_logs WHERE config_id=?"
+    args: list[Any] = [config_id]
+    if not full:
+        q += " AND action NOT IN (%s)" % ",".join("?" * len(REVIVE_ACTIONS))
+        args += list(REVIVE_ACTIONS)
+    q += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    return [dict(r) for r in c.execute(q, args).fetchall()]
+
+
+def revive_logs(limit: int = 400) -> list[dict[str, Any]]:
+    """跨配置的授权/推送/复活类日志, 附配置名。"""
+    c = conn()
+    q = ("SELECT l.*, COALESCE(cfg.name,'') AS cfg_name FROM team_logs l "
+         "LEFT JOIN team_configs cfg ON cfg.id=l.config_id "
+         "WHERE l.action IN (%s) ORDER BY l.id DESC LIMIT ?" % ",".join("?" * len(REVIVE_ACTIONS)))
+    return [dict(r) for r in c.execute(q, (*REVIVE_ACTIONS, limit)).fetchall()]
 
 
 def team_clear_logs(config_id: int) -> None:
