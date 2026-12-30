@@ -108,8 +108,8 @@ def post_login_setup(acc: dict[str, Any], log=lambda m: None) -> Optional[int]:
         "seat_ttl_seconds": 86400, "auto_refill": 1, "seat_limit": 8,
         "ttl_from_accept": 1, "enabled": 1,
     }
-    cid = db.team_add_config(payload)
-    log(f"母号配置已创建: cfg{cid} {email} 到期 {expiry or '未知'}")
+    cid = db.team_add_config(db.team_inherit_defaults(payload))
+    log(f"母号配置已创建: cfg{cid} {email} 到期 {expiry or '未知'}(已继承模板分组/开关)")
     return cid
 
 

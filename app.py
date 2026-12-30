@@ -645,7 +645,7 @@ def api_team_add_config():
         return err(400, "团队管理账号不存在")
     if not owner_id and not (b.get("token_override") or "").strip():
         return err(400, "需要选择团队管理账号，或填手动 access_token")
-    cid = db.team_add_config(b)
+    cid = db.team_add_config(db.team_inherit_defaults(b))
     return jsonify({"id": cid})
 
 
@@ -709,7 +709,7 @@ def api_team_import():
         db.team_update_config(int(cid), **{k: v for k, v in payload.items() if k in db._TEAM_CONFIG_FIELDS})
         return jsonify({"id": int(cid), "email": fields["email"], "plan_type": fields["plan_type"],
                         "workspace_id": fields["workspace_id"]})
-    new_id = db.team_add_config(payload)
+    new_id = db.team_add_config(db.team_inherit_defaults(payload))
     return jsonify({"id": new_id, "email": fields["email"], "plan_type": fields["plan_type"],
                     "workspace_id": fields["workspace_id"]})
 

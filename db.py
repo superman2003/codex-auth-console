@@ -525,6 +525,39 @@ def list_jobs(limit: int = 100) -> list[dict[str, Any]]:
 
 
 # ------------------------------ team console ------------------------------
+# 新建配置时从这些字段继承「上一个配置」的模板（分组勾选/自动化开关/席位参数）
+_TEAM_INHERIT_FIELDS = (
+    "sub2api_group_ids", "sub2api_group_id", "sub2api_group_name",
+    "auto_push", "auto_pipeline", "auto_refill",
+    "seat_type", "role", "seat_ttl_seconds", "ttl_from_accept", "seat_limit",
+)
+
+
+def team_template_config() -> dict[str, Any]:
+    """模板配置：优先最新一个勾了分组的配置，否则最新配置。无则 {}。"""
+    rows = team_list_configs()
+    if not rows:
+        return {}
+    with_groups = [r for r in rows if (r.get("sub2api_group_ids") or "").strip()]
+    pool = with_groups or rows
+    return max(pool, key=lambda r: int(r.get("id") or 0))
+
+
+def team_inherit_defaults(payload: dict[str, Any]) -> dict[str, Any]:
+    """payload 里缺失/为空的可继承字段 → 用模板配置补齐。返回新 dict。"""
+    tpl = team_template_config()
+    if not tpl:
+        return payload
+    out = dict(payload)
+    for f in _TEAM_INHERIT_FIELDS:
+        cur = out.get(f)
+        missing = f not in payload
+        empty_str = isinstance(cur, str) and not cur.strip()
+        if missing or empty_str:
+            out[f] = tpl.get(f)
+    return out
+
+
 _TEAM_CONFIG_FIELDS = {
     "name", "owner_account_id", "token_override", "token_exp", "cookie", "workspace_id", "role",
     "seat_type", "seat_ttl_seconds", "auto_refill", "seat_limit", "ttl_from_accept", "enabled",
