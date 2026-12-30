@@ -555,27 +555,30 @@ class ProxyLease:
             probes = {"http": self.url, "https": self.url}
             last_exc: Optional[Exception] = None
             healthy = False
-            for attempt in range(3):
+            for attempt in range(5):
                 try:
                     sess = requests.Session()
                     sess.trust_env = False
-                    sess.get("https://auth.openai.com/.well-known/openid-configuration",
-                             proxies=probes, timeout=8)
-                    healthy = True
-                    break
+                    resp = sess.get("https://auth.openai.com/.well-known/openid-configuration",
+                                    proxies=probes, timeout=8)
+                    if resp.status_code == 200:
+                        healthy = True
+                        break
+                    # 403/429 等 = 出口 IP 被边缘封锁 —— 连接虽通但等于死出口, 必须轮换
+                    last_exc = RuntimeError(f"出口被封锁 HTTP {resp.status_code}")
                 except Exception as exc:  # noqa: BLE001 —— 网络族错误都视为死出口
                     last_exc = exc
-                    _mark_dead(self.relay.upstream)
-                    rotated = rotate_session_id(self.relay.upstream)
-                    if rotated.username == self.relay.upstream.username:
-                        break  # 无 sid 可换（静态代理），再试也是同样结果
-                    self.relay.upstream = rotated
-                    self.upstream = rotated
+                _mark_dead(self.relay.upstream)
+                rotated = rotate_session_id(self.relay.upstream)
+                if rotated.username == self.relay.upstream.username:
+                    break  # 无 sid 可换（静态代理），再试也是同样结果
+                self.relay.upstream = rotated
+                self.upstream = rotated
             if not healthy:
                 self.relay.stop()
                 self.relay = None
                 self.url = None
-                raise RuntimeError(f"代理出口不可用（已尝试轮换 {3} 次）: {str(last_exc)[:160]}")
+                raise RuntimeError(f"代理出口不可用（已尝试轮换 {5} 次）: {str(last_exc)[:160]}")
 
         via = f" via local {local.host}:{local.port}" if local else " (direct)"
         sid_note = ""
