@@ -488,8 +488,11 @@ def api_login():
                     push_res = sub2api.import_sessions([sub2api._export_for_account(acc_db)], [],
                                                        update_existing=True, name="手动复活")
                 try:
-                    sub2api.ensure_account_enabled(em0)
-                    push_res["enabled"] = True
+                    ids = [it.get("account_id") for it in (push_res.get("items") or []) if it.get("account_id")]
+                    if ids:
+                        push_res["enabled"] = all(sub2api.ensure_enabled_by_id(i) for i in ids[:1])
+                    else:
+                        push_res["enabled"] = bool(sub2api.ensure_account_enabled(em0))
                 except Exception:  # noqa: BLE001
                     pass
         except Exception as exc:  # noqa: BLE001

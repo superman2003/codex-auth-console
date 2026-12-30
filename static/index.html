@@ -277,7 +277,7 @@ input, textarea, select { caret-color: var(--color-accent); }
   <!-- 快速登录 -->
   <section id="tab-quick" class="sheet hidden">
     <div class="blk">
-      <div class="blkhead"><h2>一键授权（不入库，直接返回 token）</h2></div>
+      <div class="blkhead"><h2>一键授权复活（登录 → 入库 → 推送号池）</h2></div>
       <div class="row">
         <div class="field"><label>邮箱</label><input id="q-email" placeholder="name@example.com" /></div>
         <div class="field"><label>密码</label><input id="q-password" type="password" autocomplete="off" /></div>
@@ -967,7 +967,8 @@ $("#btn-quick").onclick = async () => {
   const body = { email: $("#q-email").value.trim(), password: $("#q-password").value, totp_secret: $("#q-totp").value.trim(),
     proxy: effectiveProxy($("#q-proxy").value, $("#q-rotate").checked).proxy,
     rotate_sid: effectiveProxy($("#q-proxy").value, $("#q-rotate").checked).rotate_sid,
-    prefer_workspace: $("#q-ws").value };
+    prefer_workspace: $("#q-ws").value,
+    push: $("#q-push").checked };
   const btn = $("#btn-quick"); btn.disabled = true; btn.textContent = "授权中…";
   $("#q-result").innerHTML = `<div class="muted">正在执行授权流程，请稍候…</div>`;
   try {
