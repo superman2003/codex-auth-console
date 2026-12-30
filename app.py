@@ -462,12 +462,40 @@ def api_login():
         return jsonify({"ok": False, "error": exc.to_dict(), "logs": logs}), 400
     except Exception as exc:  # noqa: BLE001
         return jsonify({"ok": False, "error": {"step": "proxy", "message": str(exc)}, "logs": logs}), 400
+    u0 = res.user
+    em0 = (body.get("email") or "").strip().lower()
+    now0 = int(time.time())
+    tok = {"access_token": res.access_token, "refresh_token": res.refresh_token,
+           "id_token": res.id_token, "expires_at": int(u0.get("exp") or (now0 + res.expires_in)),
+           "chatgpt_account_id": u0.get("chatgpt_account_id", ""),
+           "chatgpt_user_id": u0.get("chatgpt_user_id", ""),
+           "organization_id": u0.get("organization_id", ""),
+           "plan_type": u0.get("plan_type", ""), "status": "success", "error": ""}
     try:
-        _vault_upsert((body.get("email") or "").strip(), body.get("password", ""),
-                      (body.get("totp_secret") or "").replace(" ", ""), kind="child")
+        _vault_upsert(em0, body.get("password", ""),
+                      (body.get("totp_secret") or "").replace(" ", ""), tokens=tok, kind="child")
     except Exception:  # noqa: BLE001
         pass
-    return jsonify({"ok": True, "tokens": res.raw, "export": res.to_export(), "user": res.user, "logs": logs, "egress_ip": egress_ip})
+    push_res = None
+    if body.get("push"):
+        try:
+            import sub2api
+            acc_db = db.find_account_by_email(em0)
+            if acc_db:
+                push_res = sub2api.push_account(em0, reason="手动快速复活")
+                if not push_res:
+                    # 无席位分组映射(如已被踢) → 直接import, update_existing 照样复活池内账号
+                    push_res = sub2api.import_sessions([sub2api._export_for_account(acc_db)], [],
+                                                       update_existing=True, name="手动复活")
+                try:
+                    sub2api.ensure_account_enabled(em0)
+                    push_res["enabled"] = True
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as exc:  # noqa: BLE001
+            push_res = {"error": str(exc)[:150]}
+    return jsonify({"ok": True, "tokens": res.raw, "export": res.to_export(), "user": res.user,
+                    "logs": logs, "egress_ip": egress_ip, "push": push_res})
 
 
 @app.post("/api/refresh")

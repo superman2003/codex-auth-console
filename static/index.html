@@ -284,6 +284,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <div class="field"><label>2FA secret</label><input id="q-totp" /></div>
         <div class="field"><label>代理（留空=默认）</label><input id="q-proxy" placeholder="留空=使用默认代理" /></div>
         <label class="chk-label"><input type="checkbox" id="q-rotate"> 轮换sid</label>
+        <label class="chk-label"><input type="checkbox" id="q-push" checked> 授权后推送号池</label>
         <div class="field" style="flex:0 0 170px"><label>Workspace</label>
           <select id="q-ws"><option value="auto" selected>自动 (优先 team)</option><option value="team">team (organization)</option><option value="personal">personal</option></select>
         </div>
@@ -977,7 +978,12 @@ $("#btn-quick").onclick = async () => {
       $("#q-result").innerHTML = `<div style="color:var(--red);margin-bottom:8px">失败: ${esc(JSON.stringify(data.error))}</div><div class="logview">${esc(logs)}</div>`;
     } else {
       const ex = data.export;
-      $("#q-result").innerHTML = `
+      let pushHtml = "";
+      if (data.push) {
+        if (data.push.error) pushHtml = `<div style="margin-bottom:8px;color:var(--red)">推送号池失败: ${esc(data.push.error)}</div>`;
+        else pushHtml = `<div style="margin-bottom:8px;color:var(--green)">✓ 已推送号池 (created=${data.push.created||0} updated=${data.push.updated||0})${data.push.enabled ? " · 已启用" : ""}</div>`;
+      }
+      $("#q-result").innerHTML = pushHtml + `
         <div class="kv">
           <div class="k">邮箱</div><div>${esc(ex.email)} (${esc(ex.name)})</div>
           <div class="k">plan_type</div><div>${esc(ex.plan_type)}</div>
