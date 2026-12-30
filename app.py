@@ -1695,17 +1695,6 @@ def api_poolwatch_run():
 
 
 threading.Thread(target=_poolwatch_loop, name="s2pool-watch", daemon=True).start()
-team_mod.scheduler.start()
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8787)
-    args = parser.parse_args()
-    app.run(host=args.host, port=args.port, threaded=True, debug=False)
-
-
 # ── 高级席位自动支付（payauto）─────────────────────────────────
 def _pay_context(cid: int):
     cfg = db.team_get_config(cid)
@@ -1795,3 +1784,16 @@ def api_team_pay_execute(cid: int):
         return err(400, str(exc))
     finally:
         team_mod.close_api(api)
+
+
+
+team_mod.scheduler.start()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8787)
+    args = parser.parse_args()
+    app.run(host=args.host, port=args.port, threaded=True, debug=False)
+
