@@ -108,7 +108,7 @@ def wait_for_code(email: str, *, timeout: float = 120.0, interval: float = 3.0,
     log = log or (lambda _m: None)
     # 不用 id 基线过滤：OTP 邮件可能在基线快照同一秒到达而被永久漏掉（竞态）。
     # 改用时间过滤：只认等待开始后到达的邮件（留 90 秒时钟/投递容差），避免拿到历史旧码。
-    since = time.time() - 90
+    since = time.time() - 45
     deadline = time.time() + timeout
     while time.time() < deadline:
         time.sleep(interval)
@@ -136,6 +136,49 @@ def _mail_ts_fresh(received_at: str, since_ts: float) -> bool:
         return True
 
 
+_VIP_ART_RE = re.compile(r"(?is)<article>(.*?)</article>")
+_VIP_TIME_RE = re.compile(r"时间[：:]\s*(20\d{2}-\d{1,2}-\d{1,2})[ T](\d{1,2}:\d{2}(?::\d{2})?)")
+_ENTITY_RE = re.compile(r"&[a-z#0-9]+;", re.I)
+
+
+def _vipmail_articles(html: str) -> list[tuple[float, str]]:
+    """vipmail.top /m?f=html → [(epoch本地时间, 剥标签文本)]。时间解析失败 epoch=0。"""
+    out = []
+    for a in _VIP_ART_RE.findall(html or ""):
+        epoch = 0.0
+        m = _VIP_TIME_RE.search(a)
+        if m:
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    epoch = time.mktime(time.strptime(f"{m.group(1)} {m.group(2)}", fmt))
+                    break
+                except ValueError:
+                    continue
+        # 正文在 iframe srcdoc 的转义HTML里 —— 先提取反转义, 再合并元信息一起剥标签
+        import html as _h
+        pieces = [_h.unescape(sm.group(1)) for sm in re.finditer(r"(?is)srcdoc='(.*?)'\s*>", a)]
+        pieces.append(re.sub(r"(?is)</?iframe[^>]*>", " ", a))
+        txt = " ".join(pieces)
+        txt = re.sub(r"(?is)<(script|style)[^>]*>.*?</>", " ", txt)
+        txt = re.sub(r"<[^>]+>", " ", txt)
+        txt = _ENTITY_RE.sub(" ", txt)
+        txt = re.sub(r"\s+", " ", txt)
+        out.append((epoch, txt))
+    return out
+
+
+def _vipmail_codes(html: str) -> tuple[list[tuple[float, str]], set]:
+    """→ ([(epoch, 验证码)] 仅验证邮件, 全页面所有6位数集合)"""
+    cands, allc = [], set()
+    for epoch, txt in _vipmail_articles(html):
+        codes = _CODE_RE.findall(txt)
+        allc.update(codes)
+        low = txt.lower()
+        if ("login code" in low or "verification code" in low) and codes:
+            cands.append((epoch, codes[0]))
+    return cands, allc
+
+
 def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: float = 4.0,
                         log: Optional[Callable[[str], None]] = None) -> str:
     """直连取码 API（veilimage / 1381288 openapi 类）：
@@ -144,11 +187,37 @@ def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: fl
     log = log or (lambda _m: None)
     deadline = time.time() + timeout
     since_ts = time.time() - 10
+    baseline_codes = None
+    first_poll = True
+    t0 = time.time()
     while time.time() < deadline:
         try:
             r = requests.get(pickup_url, timeout=20)
             if r.status_code == 200:
                 txt = r.text or ""
+                if "<article" in txt and "时间" in txt:
+                    # vipmail.top HTML 信箱: 基线排除陈旧码 + 时间戳兜快速到达竞态
+                    cands, allc = _vipmail_codes(txt)
+                    now = time.time()
+                    hit = ""
+                    for epoch, code in cands:
+                        fresh = (not epoch) or (epoch >= t0 - 40 and epoch <= t0 + 600)
+                        if baseline_codes is not None and code not in baseline_codes:
+                            if fresh:
+                                hit = code  # 等待后出现的新码, 且时间戳不早于挑战
+                                break
+                            continue  # 延迟投递的旧挑战码 —— 拒收
+                        if first_poll and epoch and epoch >= t0 - 40:
+                            hit = code  # 首轮但戳在挑战后 → 极速到达的当次码
+                            break
+                    if first_poll:
+                        baseline_codes = set(allc)
+                        first_poll = False
+                    if hit:
+                        log(f"pickup_url(vipmail) 接码成功: {hit}")
+                        return hit
+                    time.sleep(interval)
+                    continue
                 try:
                     j = r.json()
                 except ValueError:
