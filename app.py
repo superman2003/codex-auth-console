@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -2212,9 +2213,12 @@ def api_team_import_creds():
         import team as team_mod2
         cred = team_mod2.parse_cred_line(raw)
         if not cred or not cred["password"]:
-            bad.append(raw[:40])
+            bad.append({"line": raw[:40], "reason": "缺邮箱或密码"})
             continue
-        email, pw, totp = cred["email"], cred["password"], cred["totp"].replace(" ", "")
+        email, pw, totp = cred["email"], cred["password"], cred["totp"].replace(" ", "").upper()
+        if totp and not re.fullmatch(r"[A-Z2-7]+=?", totp):
+            bad.append({"line": raw[:40], "reason": f"2FA密钥含非法字符(0/1等, base32只允许A-Z和2-7)"})
+            continue
         murl = cred["mail_url"]
         acc = db.find_account_by_email(email)
         if acc:

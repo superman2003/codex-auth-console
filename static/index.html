@@ -1659,7 +1659,7 @@ $("#team-autologin").onclick = () => {
       const n = (r.submitted || []).length;
       let html = `<span style="color:var(--green)">✓ 已提交 ${n} 个登录任务</span>（约40秒/个，稍后刷新看配置列表）`;
       if ((r.skipped || []).length) html += `<br>跳过 ${r.skipped.length} 个: ` + r.skipped.map(s => esc(s.email) + "(" + esc(s.reason) + ")").join(", ");
-      if ((r.bad || []).length) html += `<br><span style="color:var(--red)">格式错误 ${r.bad.length} 行</span>`;
+      if ((r.bad || []).length) html += `<br><span style="color:var(--red)">✗ 拒绝 ${r.bad.length} 行:</span><br>` + r.bad.map(b => `<span style="color:var(--red);font-size:11.5px">　${esc(typeof b === "string" ? b : b.line)} — ${esc(typeof b === "string" ? "格式错误" : b.reason)}</span>`).join("<br>");
       html += `<br><span class="muted">登录进度在「任务」页查看；成功后配置自动出现，名称=邮箱+到期时间</span>`;
       $("#aml-result").innerHTML = html;
       if (n) setTimeout(() => { $("#modal-mask").style.display = "none"; loadTeamConfigs(); }, 2500);
