@@ -1017,10 +1017,20 @@ $("#team-seat-cost").onclick = async () => {
           <div class="muted" style="font-size:11px;margin-top:4px">卡信息保存在本控制台设置中，仅用于支付执行</div>
         </div>
         <div id="pay-result" style="margin-top:8px"></div>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--color-line);margin:12px 0">
+      <div style="max-width:640px">
+        <div class="row" style="align-items:center;gap:8px">
+          <b>卡管理</b>
+          <button class="btn sm" id="cards-load-btn" type="button">加载卡列表</button>
+          <span class="muted" style="font-size:12px">换默认卡 / 删卡 / 设备用卡</span>
+        </div>
+        <div id="cards-panel" style="margin-top:8px"></div>
       </div>`;
     panel.classList.remove("hidden");
     $("#pay-use-newcard").onchange = (ev) => $("#pay-card-form").classList.toggle("hidden", !ev.target.checked);
     $("#pay-preview-btn").onclick = payPreview;
+    $("#cards-load-btn").onclick = loadCards;
     window.__payConfirmRendered = false;
   } catch (e) {
     toast("查询失败: " + (e.message || e), "error");
@@ -1085,6 +1095,44 @@ async function payExecute(qty, expectMinor) {
     out.innerHTML = `<span style="color:var(--color-danger)">支付失败: ${esc(e.message || e)}</span>
       <div class="muted" style="font-size:12px;margin-top:4px">若提示金额变动, 重新点「预览金额」再确认</div>`;
     btn.disabled = false; btn.textContent = "重试支付";
+  }
+}
+
+/* ---------------- 卡管理 ---------------- */
+async function loadCards() {
+  const panel = $("#cards-panel"), btn = $("#cards-load-btn");
+  btn.disabled = true; btn.textContent = "加载中…";
+  try {
+    const d = await api(`/api/team/${currentTeamId}/cards`);
+    const cards = d.cards || [];
+    if (!cards.length) { panel.innerHTML = '<span class="muted">未绑定任何卡</span>'; return; }
+    panel.innerHTML = cards.map(c => `
+      <div class="row" style="align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--color-line);border-radius:6px;margin-bottom:6px">
+        <span class="mono" style="flex:1">${esc((c.brand||"card").toUpperCase())} ****${esc(c.last4||"")}
+          <span class="muted">${esc(c.exp_month||"")}/${esc(c.exp_year||"")}</span>
+          ${c.is_default ? badge("success")+" 默认" : ""}${c.is_backup ? ' <span class="muted">备用</span>' : ""}</span>
+        <button class="btn sm" data-act="default" data-pm="${esc(c.id||"")}" ${c.is_default?"disabled":""}>设默认</button>
+        <button class="btn sm" data-act="backup" data-pm="${esc(c.id||"")}" ${c.is_backup?"disabled":""}>设备用</button>
+        <button class="btn sm" data-act="delete" data-pm="${esc(c.id||"")}" style="color:var(--color-danger)">删除</button>
+      </div>`).join("");
+    panel.querySelectorAll("button[data-act]").forEach(b => b.onclick = () => cardAction(b.dataset.act, b.dataset.pm));
+  } catch (e) {
+    panel.innerHTML = `<span style="color:var(--color-danger)">加载失败: ${esc(e.message || e)}</span>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "加载卡列表";
+  }
+}
+
+async function cardAction(act, pm) {
+  const label = { default: "设为默认卡", backup: "设为备用卡", delete: "删除" }[act] || act;
+  if (act === "delete" && !confirm(`确认删除这张卡？\n${pm}\n删除后不可恢复`)) return;
+  try {
+    await api(`/api/team/${currentTeamId}/cards/${act}`, { method: "POST",
+      body: JSON.stringify({ payment_method_id: pm }) });
+    toast(label + " 成功");
+    loadCards();
+  } catch (e) {
+    toast(label + " 失败: " + (e.message || e), "error");
   }
 }
 

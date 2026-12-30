@@ -1786,6 +1786,70 @@ def api_team_pay_execute(cid: int):
         team_mod.close_api(api)
 
 
+# ── 卡管理: 列表 / 加卡 / 默认 / 备用 / 删除 ─────────────────────
+@app.get("/api/team/<int:cid>/cards")
+def api_team_cards_list(cid: int):
+    cfg, api, e = _pay_context(cid)
+    if e:
+        return e
+    try:
+        import payauto
+        methods = payauto.list_payment_methods(api, cfg["workspace_id"])
+        cards = []
+        for m in methods:
+            c = (m.get("card") or m) if isinstance(m, dict) else {}
+            cards.append({
+                "id": m.get("id") or m.get("payment_method_id"),
+                "brand": c.get("brand"), "last4": c.get("last4"),
+                "exp_month": c.get("exp_month"), "exp_year": c.get("exp_year"),
+                "is_default": bool(m.get("is_default") or m.get("default")),
+                "is_backup": bool(m.get("is_backup") or m.get("backup")),
+                "raw": m,
+            })
+        return jsonify({"ok": True, "cards": cards})
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    finally:
+        team_mod.close_api(api)
+
+
+@app.post("/api/team/<int:cid>/cards/<action>")
+def api_team_cards_action(cid: int, action: str):
+    """action: add / default / backup / delete"""
+    cfg, api, e = _pay_context(cid)
+    if e:
+        return e
+    b = request.get_json(silent=True) or {}
+    import payauto
+    try:
+        if action == "add":
+            card = b.get("card") or {k: db.get_setting(f"pay_card_{k}") for k in
+                    ("number", "cvc", "exp_year", "exp_month", "name", "line1", "city", "state", "postal_code", "country")}
+            if not card.get("number") or not card.get("cvc"):
+                return err(400, "卡信息不完整")
+            pm = payauto.add_card(api, cfg["workspace_id"], card)
+            db.team_log(cid, "card_add", "", f"加卡成功 pm={pm}")
+            return jsonify({"ok": True, "pm": pm})
+        pm_id = b.get("payment_method_id") or ""
+        if not pm_id:
+            return err(400, "缺 payment_method_id")
+        if action == "default":
+            res = payauto.set_default_card(api, cfg["workspace_id"], pm_id)
+        elif action == "backup":
+            res = payauto.set_backup_card(api, cfg["workspace_id"], pm_id)
+        elif action == "delete":
+            res = payauto.delete_card(api, cfg["workspace_id"], pm_id)
+        else:
+            return err(404, "未知操作")
+        db.team_log(cid, f"card_{action}", "", f"{action} {pm_id} → {str(res)[:80]}")
+        return jsonify({"ok": True, "result": res})
+    except payauto.PayError as exc:
+        return err(400, str(exc))
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    finally:
+        team_mod.close_api(api)
+
 
 team_mod.scheduler.start()
 

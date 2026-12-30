@@ -164,3 +164,33 @@ def add_card(api: Any, account_id: str, card: dict[str, str], proxy: Optional[st
     pm = stripe_confirm_card(secret, card, proxy=proxy)
     time.sleep(1.0)  # stripe 到账有毫秒级传播窗口, 急调 finalize 偶发 404
     return finalize_card(api, account_id, pm, seti_id)
+
+
+# ── 卡管理: 列表 / 默认卡 / 备用卡 / 删除 ──────────────────────
+# HAR 里这些操作走的是 admin.openai.com (x-admin-portal-* 链),
+# backend-api 下的同名端点接受普通 AT, 功能等价。
+
+def list_payment_methods(api: Any, account_id: str) -> list[dict[str, Any]]:
+    """列出 workspace 全部已绑卡。"""
+    data = api._req("GET", "/payments/payment_methods", params={"account_id": account_id})
+    if isinstance(data, dict):
+        return data.get("payment_methods") or data.get("data") or []
+    return data if isinstance(data, list) else []
+
+
+def set_default_card(api: Any, account_id: str, pm_id: str) -> dict[str, Any]:
+    """设默认卡。"""
+    return api._req("POST", "/payments/payment_method/default",
+                    json_body={"payment_method_id": pm_id, "account_id": account_id})
+
+
+def set_backup_card(api: Any, account_id: str, pm_id: str, enabled: bool = True) -> dict[str, Any]:
+    """设备用卡 (enabled=False 取消备用)。"""
+    return api._req("POST", "/payments/payment_method/backup",
+                    json_body={"payment_method_id": pm_id, "account_id": account_id, "enabled": enabled})
+
+
+def delete_card(api: Any, account_id: str, pm_id: str) -> dict[str, Any]:
+    """删卡。"""
+    return api._req("DELETE", f"/payments/payment_method/{pm_id}",
+                    params={"account_id": account_id})
