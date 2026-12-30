@@ -482,7 +482,17 @@ def api_login():
             import sub2api
             acc_db = db.find_account_by_email(em0)
             if acc_db:
-                push_res = sub2api.push_account(em0, reason="手动快速复活")
+                gids_in = []
+                for x in (body.get("group_ids") or []):
+                    try:
+                        gids_in.append(int(x))
+                    except (TypeError, ValueError):
+                        pass
+                if gids_in:
+                    push_res = sub2api.import_sessions([sub2api._export_for_account(acc_db)], gids_in,
+                                                       update_existing=True, name="手动复活")
+                else:
+                    push_res = sub2api.push_account(em0, reason="手动快速复活")
                 if not push_res:
                     # 无席位分组映射(如已被踢) → 直接import, update_existing 照样复活池内账号
                     push_res = sub2api.import_sessions([sub2api._export_for_account(acc_db)], [],
