@@ -180,7 +180,6 @@ input, textarea, select { caret-color: var(--color-accent); }
     <button data-tab="accounts" class="active" type="button">账号授权</button>
     <button data-tab="quick" type="button">快速登录</button>
     <button data-tab="team" type="button">Team 控制台</button>
-    <button data-tab="vault" type="button">子号保险库</button>
     <button data-tab="master" type="button">母号到期查询</button>
     <button data-tab="jobs" type="button">任务日志</button>
     <button data-tab="revive" type="button">复活日志</button>
@@ -293,6 +292,30 @@ input, textarea, select { caret-color: var(--color-accent); }
       <div id="q-result" style="margin-top:14px"></div>
     </div>
 
+
+    <div class="blk">
+      <div class="blkhead"><h2>保险库查询</h2><span class="muted" id="v-count"></span></div>
+      <div class="row" style="align-items:flex-end">
+        <div class="field" style="flex:1 1 320px"><label>邮箱</label><input id="v-email" placeholder="输入邮箱回车查询" /></div>
+        <button class="btn" id="btn-v-search" type="button">查询</button>
+        <button class="btn secondary" id="btn-v-mailcode" type="button" disabled>取邮箱验证码</button>
+      </div>
+      <div id="v-detail" style="margin-top:14px"></div>
+    </div>
+
+    <div class="blk">
+      <div class="blkhead"><h2>批量入库（仅存档，不登录）</h2></div>
+      <div class="field"><textarea id="v-import" rows="5" style="width:100%;font-family:monospace;font-size:12.5px" placeholder="email----密码----2FA[----接码url]，每行一个"></textarea></div>
+      <button class="btn" id="btn-v-import" type="button">导入保险库</button>
+      <span id="v-import-result" class="muted" style="margin-left:10px"></span>
+    </div>
+
+    <div class="blk">
+      <div class="blkhead"><h2>全部存档</h2><span class="muted">点击行载入查询框</span></div>
+      <div class="field"><input id="v-filter" placeholder="过滤邮箱…" style="max-width:300px" /></div>
+      <div id="v-list" style="margin-top:10px;max-height:420px;overflow-y:auto"></div>
+    </div>
+  
     <div class="blk">
       <div class="blkhead"><h2>批量授权入池（登录 → 推 sub2api）</h2></div>
       <div class="field"><label>凭证（每行一个：邮箱----密码----2FA[----接码url]，#开头行忽略）</label>
@@ -315,32 +338,6 @@ input, textarea, select { caret-color: var(--color-accent); }
       <div class="blkhead"><h2>授权 / 推送 / 复活日志</h2><span class="muted">每5秒自动刷新 · <input type="checkbox" id="rv-auto" checked> 自动</span></div>
       <div class="row"><div class="field" style="flex:0 0 300px"><input id="rv-filter" placeholder="过滤邮箱/配置/动作…" /></div><span class="muted" id="rv-count"></span></div>
       <div id="rv-list" style="margin-top:8px;max-height:600px;overflow-y:auto;font-size:12.5px"></div>
-    </div>
-  </section>
-
-  <!-- 子号保险库 -->
-  <section id="tab-vault" class="sheet hidden">
-    <div class="blk">
-      <div class="blkhead"><h2>保险库查询</h2><span class="muted" id="v-count"></span></div>
-      <div class="row" style="align-items:flex-end">
-        <div class="field" style="flex:1 1 320px"><label>邮箱</label><input id="v-email" placeholder="输入邮箱回车查询" /></div>
-        <button class="btn" id="btn-v-search" type="button">查询</button>
-        <button class="btn secondary" id="btn-v-mailcode" type="button" disabled>取邮箱验证码</button>
-      </div>
-      <div id="v-detail" style="margin-top:14px"></div>
-    </div>
-
-    <div class="blk">
-      <div class="blkhead"><h2>批量入库（仅存档，不登录）</h2></div>
-      <div class="field"><textarea id="v-import" rows="5" style="width:100%;font-family:monospace;font-size:12.5px" placeholder="email----密码----2FA[----接码url]，每行一个"></textarea></div>
-      <button class="btn" id="btn-v-import" type="button">导入保险库</button>
-      <span id="v-import-result" class="muted" style="margin-left:10px"></span>
-    </div>
-
-    <div class="blk">
-      <div class="blkhead"><h2>全部存档</h2><span class="muted">点击行载入查询框</span></div>
-      <div class="field"><input id="v-filter" placeholder="过滤邮箱…" style="max-width:300px" /></div>
-      <div id="v-list" style="margin-top:10px;max-height:420px;overflow-y:auto"></div>
     </div>
   </section>
 
@@ -668,11 +665,11 @@ window.mqDel = async (id) => {
 // ---------------- tabs ----------------// ---------------- tabs ----------------
 $$(".tabs button").forEach(b => b.onclick = () => {
   $$(".tabs button").forEach(x => x.classList.toggle("active", x === b));
-  for (const id of ["accounts", "quick", "team", "jobs", "export", "master", "vault", "revive"]) $("#tab-" + id).classList.toggle("hidden", id !== b.dataset.tab);
+  for (const id of ["accounts", "quick", "team", "jobs", "export", "master", "revive"]) $("#tab-" + id).classList.toggle("hidden", id !== b.dataset.tab);
   if (b.dataset.tab === "jobs") { loadJobs(); startJobsPoll(); } else stopJobsPoll();
   if (b.dataset.tab === "team") { loadTeamConfigs(); startTeamPoll(); } else stopTeamPoll();
+  if (b.dataset.tab === "quick") vList();
   if (b.dataset.tab === "master") mqLoad();
-  if (b.dataset.tab === "vault") vList();
   if (b.dataset.tab === "revive") { rvLoad(); startRvPoll(); } else stopRvPoll();
   if (b.dataset.tab !== "vault" && _vTotpTimer) { clearInterval(_vTotpTimer); _vTotpTimer = null; }
 });
@@ -863,6 +860,7 @@ async function pollLi(tid) {
   }
 }
 if (document.querySelector("#btn-li")) renderLiGroups();
+if (!$("#tab-quick").classList.contains("hidden")) vList();
 
 // ── 子号保险库 ──
 let _vTotpTimer = null, _vMailBusy = false;
@@ -880,7 +878,8 @@ async function vLookup(email) {
     <tr><td class="muted" style="padding:4px 14px 4px 0">接码通道</td><td>${chan}</td></tr>
     <tr><td class="muted" style="padding:4px 14px 4px 0">邮箱验证码</td><td><span id="v-mc" class="muted">点「取邮箱验证码」拉取</span></td></tr>
     <tr><td class="muted" style="padding:4px 14px 4px 0">meta</td><td class="muted" style="font-size:12px">${esc(d.kind||"")} ${esc(d.plan_type||"")} ${esc(d.status||"")}</td></tr>
-  </table>`;
+  </table>
+  <div style="margin-top:8px"><button class="btn" id="v-quickgo" type="button">⚡ 一键授权</button> <span class="muted" style="font-size:12px">自动填入上方表单并登录</span></div>`;
   $("#v-detail").innerHTML = html;
   if (_vTotpTimer) clearInterval(_vTotpTimer);
   const tick = async () => {
@@ -891,6 +890,13 @@ async function vLookup(email) {
     } catch (e) {}
   };
   tick(); _vTotpTimer = setInterval(tick, 3000);
+  document.getElementById("v-quickgo").onclick = () => {
+    $("#q-email").value = email;
+    $("#q-password").value = d.password || "";
+    $("#q-totp").value = d.totp_secret || "";
+    window.scrollTo({top: 0, behavior: "smooth"});
+    $("#btn-quick").click();
+  };
 }
 $("#btn-v-search").onclick = () => vLookup($("#v-email").value);
 $("#v-email").addEventListener("keydown", e => { if (e.key === "Enter") vLookup(e.target.value); });
