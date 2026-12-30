@@ -376,7 +376,20 @@ def _li_worker(task: dict[str, Any], creds: list[dict], group_ids: list[int], pr
         time.sleep(2)
     if exports:
         try:
-            task["pushed"] = sub2api.import_sessions(exports, group_ids, update_existing=True, name="批量授权入池")
+            # 逐账号导入, name=email —— 批量统一命名会让池里按邮箱搜不到, 且 update 不改名
+            merged = {"total": 0, "created": 0, "updated": 0, "failed": 0, "items": [], "errors": []}
+            for ex in exports:
+                em = (ex.get("email") or "").strip().lower()
+                try:
+                    r1 = sub2api.import_sessions([ex], group_ids, update_existing=True, name=em or "批量授权入池")
+                    for k in ("total", "created", "updated", "failed"):
+                        merged[k] += int(r1.get(k) or 0)
+                    merged["items"].extend(r1.get("items") or [])
+                    merged["errors"].extend(r1.get("errors") or [])
+                except Exception as exc:  # noqa: BLE001
+                    merged["failed"] += 1
+                    merged["errors"].append({"email": em, "error": str(exc)[:120]})
+            task["pushed"] = merged
             # 逐个兜底启用: 优先用 import 响应里的 account_id, 其次按邮箱找
             enabled = 0
             ok_emails = {i["email"] for i in task["items"] if i.get("ok")}
@@ -490,13 +503,13 @@ def api_login():
                         pass
                 if gids_in:
                     push_res = sub2api.import_sessions([sub2api._export_for_account(acc_db)], gids_in,
-                                                       update_existing=True, name="手动复活")
+                                                       update_existing=True, name=em0 or "手动复活")
                 else:
                     push_res = sub2api.push_account(em0, reason="手动快速复活")
                 if not push_res:
                     # 无席位分组映射(如已被踢) → 直接import, update_existing 照样复活池内账号
                     push_res = sub2api.import_sessions([sub2api._export_for_account(acc_db)], [],
-                                                       update_existing=True, name="手动复活")
+                                                       update_existing=True, name=em0 or "手动复活")
                 try:
                     ids = [it.get("account_id") for it in (push_res.get("items") or []) if it.get("account_id")]
                     if ids:

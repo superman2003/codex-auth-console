@@ -437,7 +437,7 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
                 if db.team_find_seat(int(cfg["id"]), email):
                     db.team_log(int(cfg["id"]), "proxy_bind_fail", email, str(e)[:120])
                     break
-    res = import_sessions([_export_for_account(acc)], gids, proxy_id=pid or None)
+    res = import_sessions([_export_for_account(acc)], gids, proxy_id=pid or None, name=email)
     # 双保险：导入后显式恢复调度开关 —— sub2api 的 error 翻转/某些更新路径会连坐
     # schedulable=false 且不回弹。import 响应 items 自带 account_id,
     # 直接 POST /schedulable —— scope key 无 accounts 读权限也能走通
