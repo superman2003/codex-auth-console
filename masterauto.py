@@ -104,11 +104,16 @@ def post_login_setup(acc: dict[str, Any], log=lambda m: None) -> Optional[int]:
         "name": _name_with_expiry(email, expiry),
         "owner_account_id": int(acc["id"]),
         "workspace_id": ws,
-        "role": "standard-user", "seat_type": "prolite",
-        "seat_ttl_seconds": 86400, "auto_refill": 1, "seat_limit": 8,
-        "ttl_from_accept": 1, "enabled": 1,
+        "enabled": 1,
     }
-    cid = db.team_add_config(db.team_inherit_defaults(payload))
+    payload = db.team_inherit_defaults(payload)  # 模板优先(分组/开关/席位参数)
+    # 无模板时的兜底默认
+    for k, v in (("role", "standard-user"), ("seat_type", "prolite"), ("seat_ttl_seconds", 86400),
+                 ("auto_refill", 1), ("seat_limit", 8), ("ttl_from_accept", 1),
+                 ("auto_push", 0), ("auto_pipeline", 0)):
+        if payload.get(k) in (None, ""):
+            payload[k] = v
+    cid = db.team_add_config(payload)
     log(f"母号配置已创建: cfg{cid} {email} 到期 {expiry or '未知'}(已继承模板分组/开关)")
     return cid
 
