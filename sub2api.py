@@ -195,6 +195,34 @@ def clear_temp_unschedulable(account_id: int, timeout: float = 15.0) -> bool:
         return False
 
 
+def ensure_enabled_by_id(account_id, timeout: float = 15.0) -> bool:
+    """按 id 强制启用: status→active(若非active) + schedulable + 清冷却。"""
+    aid = int(account_id)
+    ok = True
+    resp = _session().get(f"{_base()}/api/v1/admin/accounts/{aid}", headers=_headers(), timeout=timeout)
+    if resp.status_code == 200:
+        acc = resp.json().get("data") or {}
+        if acc.get("status") != "active":
+            r = _session().put(f"{_base()}/api/v1/admin/accounts/{aid}", headers=_headers(),
+                               json={"status": "active"}, timeout=timeout)
+            ok = ok and r.status_code == 200
+    else:
+        ok = False
+    clear_temp_unschedulable(aid)
+    r2 = _session().post(f"{_base()}/api/v1/admin/accounts/{aid}/schedulable", headers=_headers(),
+                         json={"schedulable": True}, timeout=timeout)
+    return ok and r2.status_code == 200
+
+
+def ensure_account_enabled(email: str, timeout: float = 15.0) -> bool:
+    """推送后兜底: 无论账号什么状态, 强制翻回 active + schedulable + 清冷却。
+    覆盖 reactivate_account 漏掉的 active-but-unschedulable 情形。"""
+    aid = find_account_id(email, timeout=timeout)
+    if not aid:
+        return False
+    return ensure_enabled_by_id(aid, timeout=timeout)
+
+
 def reactivate_account(email: str, timeout: float = 15.0) -> bool:
     """复活推回后把 error 状态的账号翻回 active（只翻 error，不动别的状态）。"""
     aid = find_account_id(email, timeout=timeout)
@@ -413,9 +441,11 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
     # 双保险：导入后显式恢复调度开关 —— sub2api 的 error 翻转/某些更新路径会连坐
     # schedulable=false 且不回弹。import 响应 items 自带 account_id,
     # 直接 POST /schedulable —— scope key 无 accounts 读权限也能走通
-    if res.get("created") or res.get("updated"):
+    # 无条件兜底启用 —— 不依赖 items 是否带回 account_id, 也覆盖
+    # status=active 但 schedulable=false 的漏网情形
+    if res.get("created") or res.get("updated") or res.get("items"):
         try:
-            reactivate_account(email)
+            ensure_account_enabled(email)
         except Exception:  # noqa: BLE001
             pass
         for item in (res.get("items") or []):

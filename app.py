@@ -212,6 +212,107 @@ def api_job(job_id: int):
     return jsonify(j)
 
 
+# ── 批量授权入池: 贴凭证 → 逐个登录 → session JSON 推 sub2api ──
+_LI_TASKS: dict[int, dict[str, Any]] = {}
+_LI_SEQ = [0]
+
+
+def _li_worker(task: dict[str, Any], creds: list[dict], group_ids: list[int], proxy_spec: str) -> None:
+    import mail_provider
+    import sub2api
+    exports: list[dict[str, Any]] = []
+    for cred in creds:
+        email = cred["email"]
+        item = {"email": email, "ok": False, "error": ""}
+        task["items"].append(item)
+        try:
+            spec, _ = resolve_account_spec(proxy_spec, email, db.default_proxy())
+            with ProxyLease(spec, rotate_sid=True, strict=True) as proxy_url:
+                client = CodexAuthClient(proxy=proxy_url)
+                acc_stub = {"email": email, "mail_pickup_url": cred.get("mail_url") or ""}
+                res = client.login(
+                    email, cred["password"],
+                    lambda c=cred: totp_now((c.get("totp") or "").replace(" ", "")),
+                    email_code_provider=lambda s=acc_stub: mail_provider.wait_for_code_smart(s))
+            u = res.user
+            now = int(time.time())
+            exports.append(sub2api._export_for_account({
+                "email": email, "access_token": res.access_token,
+                "refresh_token": res.refresh_token, "id_token": res.id_token,
+                "expires_at": int(u.get("exp") or (now + res.expires_in)),
+                "chatgpt_account_id": u.get("chatgpt_account_id", ""),
+                "chatgpt_user_id": u.get("chatgpt_user_id", ""),
+                "organization_id": u.get("organization_id", ""),
+                "plan_type": u.get("plan_type", ""),
+            }))
+            item["ok"], item["plan"] = True, u.get("plan_type", "")
+            task["ok"] += 1
+        except Exception as exc:  # noqa: BLE001
+            item["error"] = str(exc)[:160]
+            task["fail"] += 1
+        task["done"] += 1
+        time.sleep(2)
+    if exports:
+        try:
+            task["pushed"] = sub2api.import_sessions(exports, group_ids, update_existing=True, name="批量授权入池")
+            # 逐个兜底启用: 优先用 import 响应里的 account_id, 其次按邮箱找
+            enabled = 0
+            ok_emails = {i["email"] for i in task["items"] if i.get("ok")}
+            for it in (task["pushed"].get("items") or []):
+                iid = it.get("account_id")
+                if not iid:
+                    continue
+                try:
+                    if sub2api.ensure_enabled_by_id(iid):
+                        enabled += 1
+                except Exception:  # noqa: BLE001
+                    pass
+            if not enabled:  # items 没带id时按邮箱兜底
+                for em in ok_emails:
+                    try:
+                        if sub2api.ensure_account_enabled(em):
+                            enabled += 1
+                    except Exception:  # noqa: BLE001
+                        pass
+            task["enabled"] = enabled
+        except Exception as exc:  # noqa: BLE001
+            task["pushed"] = {"error": str(exc)[:200]}
+    task["state"] = "done"
+
+
+@app.post("/api/login-import")
+def api_login_import():
+    b = request.get_json(silent=True) or {}
+    group_ids = [int(g) for g in (b.get("group_ids") or [])]
+    creds, bad = [], []
+    for raw in (b.get("lines") or "").splitlines():
+        raw = raw.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        cred = team_mod.parse_cred_line(raw)
+        if not cred or not cred.get("password") or not cred.get("totp"):
+            bad.append(raw[:60])
+            continue
+        creds.append(cred)
+    if not creds:
+        return err(400, "没有可解析的凭证 (email----密码----2FA)")
+    _LI_SEQ[0] += 1
+    tid = _LI_SEQ[0]
+    _LI_TASKS[tid] = {"id": tid, "state": "running", "total": len(creds), "done": 0,
+                      "ok": 0, "fail": 0, "items": [], "bad": bad, "pushed": None,
+                      "started_at": int(time.time())}
+    threading.Thread(target=_li_worker, args=(_LI_TASKS[tid], creds, group_ids, b.get("proxy") or ""), daemon=True).start()
+    return jsonify({"task_id": tid, "total": len(creds), "bad": bad})
+
+
+@app.get("/api/login-import/<int:tid>")
+def api_login_import_status(tid: int):
+    t = _LI_TASKS.get(tid)
+    if not t:
+        return err(404, "任务不存在")
+    return jsonify(t)
+
+
 # --------------------------- one-shot login -------------------------------
 @app.post("/api/login")
 def api_login():

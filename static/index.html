@@ -290,6 +290,21 @@ input, textarea, select { caret-color: var(--color-accent); }
       </div>
       <div id="q-result" style="margin-top:14px"></div>
     </div>
+
+    <div class="blk">
+      <div class="blkhead"><h2>批量授权入池（登录 → 推 sub2api）</h2></div>
+      <div class="field"><label>凭证（每行一个：邮箱----密码----2FA[----接码url]，#开头行忽略）</label>
+        <textarea id="li-lines" rows="7" style="width:100%;font-family:monospace;font-size:12.5px" placeholder="name@example.com----password----TOTPSECRET"></textarea>
+      </div>
+      <div class="row" style="align-items:flex-end">
+        <div class="field" style="flex:0 0 260px"><label>代理（留空=默认）</label><input id="li-proxy" placeholder="留空=使用默认代理" /></div>
+        <div class="field"><label>sub2api 分组（不勾=进默认）</label>
+          <div id="li-groups" style="max-height:150px;overflow-y:auto;border:1px solid var(--border,#444);border-radius:6px;padding:6px 10px;font-size:13px;line-height:1.9"></div>
+        </div>
+        <button class="btn" id="btn-li" type="button">开始批量登录</button>
+      </div>
+      <div id="li-result" style="margin-top:14px"></div>
+    </div>
   </section>
 
   <!-- Team 控制台 -->
@@ -772,6 +787,41 @@ window.editAccount = (id) => {
 };
 
 // ---------------- quick login ----------------
+let _liTimer = null;
+async function renderLiGroups() {
+  if (S2_GROUPS.length) { loadS2Groups(true); return; }
+  try { await loadS2Groups(true); } catch (e) {}
+}
+$("#btn-li").onclick = async () => {
+  const lines = ($("#li-lines").value || "").trim();
+  if (!lines) { $("#li-result").innerHTML = `<span style="color:var(--red,#f66)">先贴凭证</span>`; return; }
+  const gids = Array.from(document.querySelectorAll("#li-groups input[type=checkbox]:checked")).map(cb => +cb.value);
+  $("#li-result").innerHTML = `<span class="muted">提交中…</span>`;
+  try {
+    const r = await api("/api/login-import", {method: "POST", body: JSON.stringify({lines, group_ids: gids, proxy: $("#li-proxy").value || ""})});
+    if (r.bad && r.bad.length) $("#li-result").innerHTML += `<div class="muted" style="font-size:12px">解析失败 ${r.bad.length} 行已跳过</div>`;
+    if (_liTimer) clearTimeout(_liTimer);
+    pollLi(r.task_id);
+  } catch (e) {
+    $("#li-result").innerHTML = `<span style="color:var(--red,#f66)">${esc(String(e))}</span>`;
+  }
+};
+async function pollLi(tid) {
+  try {
+    const t = await api("/api/login-import/" + tid);
+    const running = t.state === "running";
+    let html = `<div style="font-size:14px;margin-bottom:6px">${running ? "⏳" : "✅"} 进度 ${t.done}/${t.total} · 成功 <b style="color:var(--green)">${t.ok}</b> · 失败 <b style="color:var(--red,#f66)">${t.fail}</b>${running ? " (后台逐个登录中…)" : ""}</div>`;
+    if (t.pushed) html += `<div style="margin:6px 0;padding:6px 10px;border:1px solid var(--border,#444);border-radius:6px">推送号池: <code>${esc(JSON.stringify(t.pushed).slice(0, 300))}</code></div>`;
+    const tail = (t.items || []).slice(-12);
+    html += tail.map(i => `<div style="font-size:12.5px;line-height:1.7">${i.ok ? "✓" : "✗"} ${esc(i.email)} ${i.plan ? `[${esc(i.plan)}]` : ""} ${i.error ? `<span style="color:var(--red,#f66)">${esc(i.error)}</span>` : ""}</div>`).join("");
+    if (t.items.length > 12) html += `<div class="muted" style="font-size:12px">…仅显示最近12条, 共${t.items.length}条</div>`;
+    $("#li-result").innerHTML = html;
+    if (running) _liTimer = setTimeout(() => pollLi(tid), 3000);
+  } catch (e) {
+    $("#li-result").innerHTML += `<div style="color:var(--red,#f66)">轮询失败: ${esc(String(e))}</div>`;
+  }
+}
+if (document.querySelector("#btn-li")) renderLiGroups();
 $("#btn-quick").onclick = async () => {
   const body = { email: $("#q-email").value.trim(), password: $("#q-password").value, totp_secret: $("#q-totp").value.trim(),
     proxy: effectiveProxy($("#q-proxy").value, $("#q-rotate").checked).proxy,
@@ -1886,6 +1936,10 @@ async function loadS2Groups(quiet) {
       const head = `<div style="grid-column:1/-1;margin:6px 0 2px;padding:2px 6px;font-weight:600;font-size:12.5px;color:var(--blue,#7ab3ff);border-bottom:1px solid var(--border,#444)">${esc(p.toUpperCase())} (${byPlat[p].length})</div>`;
       return head + `<div style="display:grid;grid-template-columns:1fr 1fr;column-gap:18px">${items}</div>`;
     }).join("") || `<span class="muted">（先保存 sub2api 连接再拉分组）</span>`;
+    const lbox = $("#li-groups");
+    if (lbox) lbox.innerHTML = S2_GROUPS.map(g =>
+      `<label style="display:inline-block;margin-right:14px;cursor:pointer"><input type="checkbox" value="${g.id}"> ${esc(g.name)} (#${g.id})</label>`
+    ).join("") || `<span class="muted">无分组</span>`;
     const cfgNow = teamCfgById(currentTeamId);
     if (cfgNow) {
       const gids = String(cfgNow.sub2api_group_ids || cfgNow.sub2api_group_id || "").split(",").map(s => s.trim()).filter(Boolean);
