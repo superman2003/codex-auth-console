@@ -177,6 +177,13 @@ class JobManager:
                     sub2api.push_account(acc["email"], reason="重新授权成功")
             except Exception:  # noqa: BLE001
                 pass
+            try:
+                fresh = db.get_account(acc["id"]) or {}
+                if (fresh.get("kind") or "") == "master":
+                    import masterauto
+                    masterauto.post_login_setup(fresh, log=lambda m: self._log(job_id, m))
+            except Exception as exc:  # noqa: BLE001
+                self._log(job_id, f"母号建配置异常: {str(exc)[:80]}")
             return res
 
     # ---- refresh ----

@@ -167,6 +167,8 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE accounts ADD COLUMN mail_refresh_token TEXT NOT NULL DEFAULT ''")
     if "mail_pickup_url" not in cols:
         c.execute("ALTER TABLE accounts ADD COLUMN mail_pickup_url TEXT NOT NULL DEFAULT ''")
+    if "kind" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
     tcols = {r[1] for r in c.execute("PRAGMA table_info(team_configs)").fetchall()}
     for col, ddl in (
         ("token_exp", "ALTER TABLE team_configs ADD COLUMN token_exp INTEGER NOT NULL DEFAULT 0"),
@@ -415,7 +417,7 @@ ACCOUNT_FIELDS = [
     "email", "password", "totp_secret", "proxy", "rotate_sid", "prefer_workspace", "status", "error",
     "email_name", "plan_type", "chatgpt_account_id", "chatgpt_user_id", "organization_id",
     "access_token", "refresh_token", "id_token", "expires_at", "last_proxy_ip", "last_proxy_desc",
-    "health_status", "health_checked_at", "health_detail",
+    "health_status", "health_checked_at", "health_detail", "kind",
     "mail_client_id", "mail_refresh_token", "mail_pickup_url",
 ]
 
@@ -433,6 +435,8 @@ def add_account(data: dict[str, Any]) -> int:
                 data.get("prefer_workspace", "").strip() or "auto", "pending", now(), now(),
             ),
         )
+        if data.get("kind"):
+            c.execute("UPDATE accounts SET kind=? WHERE id=?", (str(data["kind"]), int(cur.lastrowid)))
         c.commit()
         return int(cur.lastrowid)
 

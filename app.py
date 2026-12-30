@@ -1883,6 +1883,57 @@ def api_team_cards_action(cid: int, action: str):
         team_mod.close_api(api)
 
 
+# ── 母号凭证自动登录导入 ─────────────────────────────────────
+@app.post("/api/team/import-creds")
+def api_team_import_creds():
+    """母号凭证批量导入: 每行 email----password----totp。
+    入库(accounts kind=master) → 提交登录任务 → 成功后自动建 team_config(名称带到期)。"""
+    b = request.get_json(silent=True) or {}
+    lines = (b.get("lines") or "").strip().splitlines()
+    submitted, skipped, bad = [], [], []
+    for raw in lines:
+        raw = raw.strip()
+        if not raw:
+            continue
+        parts = [p.strip() for p in raw.split("----")]
+        if len(parts) < 3 or not parts[0] or not parts[1]:
+            bad.append(raw[:40])
+            continue
+        email, pw, totp = parts[0], parts[1], parts[2].replace(" ", "")
+        acc = db.find_account_by_email(email)
+        if acc:
+            db.update_account(int(acc["id"]), password=pw, totp_secret=totp, kind="master",
+                              status="pending", error="")
+            aid = int(acc["id"])
+        else:
+            aid = db.add_account({
+                "email": email, "password": pw, "totp_secret": totp,
+                "proxy": "auto", "rotate_sid": 0, "prefer_workspace": "auto", "kind": "master",
+            })
+        try:
+            jid = manager.submit(aid)
+            submitted.append({"email": email, "account_id": aid, "job_id": jid})
+        except Exception as exc:  # noqa: BLE001
+            skipped.append({"email": email, "reason": str(exc)[:80]})
+    return jsonify({"submitted": submitted, "skipped": skipped, "bad": bad})
+
+
+# ── 母号 AT 看门狗：过期自动续/重登 + 到期时间刷名 ─────────────
+def _master_watchdog_loop():
+    import masterauto
+    while True:
+        try:
+            stats = masterauto.watchdog_scan(manager=manager)
+            if any(stats[k] for k in ("refreshed", "relogin", "failed")):
+                print(f"[master-watchdog] {stats}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[master-watchdog] 异常: {exc}", flush=True)
+        time.sleep(1800)  # 30 分钟一轮
+
+
+threading.Thread(target=_master_watchdog_loop, name="master-watchdog", daemon=True).start()
+
+
 team_mod.scheduler.start()
 
 

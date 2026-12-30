@@ -300,6 +300,7 @@ input, textarea, select { caret-color: var(--color-accent); }
         <span class="spacer"></span>
         <select id="team-select" style="width:260px"></select>
         <button class="btn sm" id="team-import" type="button">导入母号</button>
+        <button class="btn sm" id="team-autologin" type="button" title="粘贴 邮箱----密码----2FA, 自动登录并建好配置">自动登录母号</button>
         <button class="btn ghost sm" id="team-refresh" type="button">刷新成员</button>
         <button class="btn ghost sm" id="team-seat-cost" type="button">高级席位价格</button>
         <select id="team-iq-acc" style="width:170px" title="智商抽测账号"><option value="">随机抽测</option></select>
@@ -1432,6 +1433,36 @@ $("#team-export").onclick = () => {
   if (!currentTeamId) { toast("先选择团队配置", "error"); return; }
   window.open(`/api/team/${currentTeamId}/export-seats`, "_blank");
   toast("导出中 —— 浏览器会自动下载 sub2api-*.json");
+};
+
+$("#team-autologin").onclick = () => {
+  openModal(`<h3>自动登录母号（凭证导入）</h3>
+    <div class="muted" style="font-size:12px;line-height:1.7;margin-bottom:10px">
+      每行一个：<code>邮箱----密码----2FA密钥</code><br>
+      提交后后台自动协议登录（约40秒/个），成功后<b>自动创建母号配置</b>，
+      配置名带订阅到期时间；以后 AT 过期会自动续期/重登，无需人工。
+    </div>
+    <div class="field"><label>母号凭证（每行一个）</label>
+      <textarea id="aml-text" style="min-height:130px" placeholder="xxx@icloud.com----密码----2FA密钥"></textarea></div>
+    <div style="margin-top:14px;display:flex;gap:8px">
+      <button class="btn" id="aml-go">开始自动登录</button>
+    </div>
+    <div id="aml-result" class="muted" style="margin-top:10px;font-size:12px;line-height:1.8"></div>`);
+  $("#aml-go").onclick = async () => {
+    const lines = $("#aml-text").value.trim();
+    if (!lines) { $("#aml-result").textContent = "先粘贴凭证"; return; }
+    $("#aml-result").textContent = "提交中…";
+    try {
+      const r = await api("/api/team/import-creds", { method: "POST", body: JSON.stringify({ lines }) });
+      const n = (r.submitted || []).length;
+      let html = `<span style="color:var(--green)">✓ 已提交 ${n} 个登录任务</span>（约40秒/个，稍后刷新看配置列表）`;
+      if ((r.skipped || []).length) html += `<br>跳过 ${r.skipped.length} 个: ` + r.skipped.map(s => esc(s.email) + "(" + esc(s.reason) + ")").join(", ");
+      if ((r.bad || []).length) html += `<br><span style="color:var(--red)">格式错误 ${r.bad.length} 行</span>`;
+      html += `<br><span class="muted">登录进度在「任务」页查看；成功后配置自动出现，名称=邮箱+到期时间</span>`;
+      $("#aml-result").innerHTML = html;
+      if (n) setTimeout(() => { $("#modal-mask").style.display = "none"; loadTeamConfigs(); }, 2500);
+    } catch (e) { $("#aml-result").innerHTML = `<span style="color:var(--red)">✗ ${esc(e.message)}</span>`; }
+  };
 };
 
 $("#team-import").onclick = () => {

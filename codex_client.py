@@ -21,9 +21,28 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import requests
+
+try:  # Chrome TLS 指纹伪装（curl_cffi 不可用时回退原生 requests）
+    from curl_cffi import requests as _cffi_requests
+    _HAS_CFFI = True
+except ImportError:  # pragma: no cover
+    _cffi_requests = None  # type: ignore[assignment]
+    _HAS_CFFI = False
+
+
+def _new_session():
+    """创建带 Chrome TLS 指纹的会话；无 curl_cffi 时退回原生 requests。"""
+    if _HAS_CFFI:
+        sess = _cffi_requests.Session(impersonate="chrome")
+        sess.trust_env = False
+        return sess
+    sess = requests.Session()
+    sess.trust_env = False
+    return sess
+
 
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize"
@@ -36,8 +55,8 @@ SENTINEL_REQ_TOKEN = "gAAAAAC"
 SDK_JS_URL = "https://sentinel.openai.com/backend-api/sentinel/sdk.js"
 
 UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
 )
 
 
@@ -80,7 +99,7 @@ def build_authorize_url(state: str, challenge: str, redirect_uri: str = REDIRECT
         "id_token_add_organizations": "true",
         "codex_cli_simplified_flow": "true",
     }
-    return AUTHORIZE_URL + "?" + "&".join(f"{k}={requests.utils.quote(str(v), safe='')}" for k, v in params.items())
+    return AUTHORIZE_URL + "?" + "&".join(f"{k}={quote(str(v), safe='')}" for k, v in params.items())
 
 
 # --------------------------------------------------------------------------
@@ -138,8 +157,7 @@ class SentinelProvider:
 
     def get(self, flow: str, did: str, lang: str = "en-US") -> dict[str, Any]:
         p = build_requirements_payload(did, lang)
-        sess = requests.Session()
-        sess.trust_env = False
+        sess = _new_session()
         if self.proxy:
             sess.proxies = {"http": self.proxy, "https": self.proxy}
         headers = {
@@ -270,8 +288,7 @@ class CodexAuthClient:
     def __init__(self, proxy: Optional[str] = None, timeout: float = 30.0,
                  sentinel: Optional[SentinelProvider] = None,
                  log: Optional[Callable[[str], None]] = None):
-        self.session = requests.Session()
-        self.session.trust_env = False
+        self.session = _new_session()
         self.timeout = timeout
         self.proxy = proxy
         if proxy:
@@ -279,9 +296,9 @@ class CodexAuthClient:
         self.session.headers.update({
             "user-agent": UA,
             "accept-language": "en-US,en;q=0.9",
-            "sec-ch-ua": '"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
+            "sec-ch-ua": '"Chromium";v="154", "Google Chrome";v="154", "Not A(Brand";v="99"',
             "sec-ch-ua-mobile": "?0",
-            "sec-ch-ua-platform": '"Windows"',
+            "sec-ch-ua-platform": '"macOS"',
         })
         self.sentinel = sentinel or SentinelProvider(proxy=proxy, timeout=timeout)
         self.log = log or (lambda _m: None)
@@ -554,8 +571,7 @@ class CodexAuthClient:
 # 刷新 / 校验
 # --------------------------------------------------------------------------
 def refresh_tokens(refresh_token: str, proxy: Optional[str] = None, timeout: float = 30.0) -> dict[str, Any]:
-    sess = requests.Session()
-    sess.trust_env = False
+    sess = _new_session()
     if proxy:
         sess.proxies = {"http": proxy, "https": proxy}
     form = {
