@@ -1089,6 +1089,46 @@ scheduler = TeamScheduler()
 # 对外操作（Web API 调用）
 # --------------------------------------------------------------------------
 
+def parse_cred_line(line: str) -> Optional[dict[str, str]]:
+    """解析单行账号凭证，返回 {email,password,totp,mail_url} 或 None。支持:
+      - email----password----2FA            (---- 格式, 密码可含 ----)
+      - email----password----2FA----mailurl (---- 格式带接码地址)
+      - email<TAB/空格>password<TAB>2FA<TAB>mailurl  (四段空白分隔, 1381288 类)
+      - email<TAB/空格>password<TAB>2FA              (三段空白分隔)
+    """
+    line = (line or "").strip()
+    if not line or "@" not in line.split()[0].split("----")[0]:
+        return None
+    out = {"email": "", "password": "", "totp": "", "mail_url": ""}
+    if "----" in line:
+        parts = [p.strip() for p in line.split("----")]
+        out["email"] = parts[0].lower()
+        rest = parts[1:]
+        if rest and rest[-1].lower().startswith(("http://", "https://")):
+            out["mail_url"] = rest.pop(-1)
+        if len(rest) >= 2:
+            out["totp"] = rest[-1].replace(" ", "")
+            out["password"] = "----".join(rest[:-1]).strip()
+        elif rest:
+            out["password"] = rest[0]
+    else:
+        parts = line.split()
+        if len(parts) < 2:
+            return None
+        out["email"] = parts[0].lower()
+        rest = parts[1:]
+        if rest and rest[-1].lower().startswith(("http://", "https://")):
+            out["mail_url"] = rest.pop(-1)
+        if len(rest) >= 2:
+            out["password"] = rest[0]
+            out["totp"] = rest[-1].replace(" ", "")
+        elif rest:
+            out["password"] = rest[0]
+    if "@" not in out["email"]:
+        return None
+    return out
+
+
 def parse_member_lines(raw_lines: list[str]) -> tuple[list[str], dict[str, int]]:
     """解析粘贴的成员行，支持两种格式混排：
       - 纯邮箱：a@example.com
@@ -1102,15 +1142,15 @@ def parse_member_lines(raw_lines: list[str]) -> tuple[list[str], dict[str, int]]
         line = str(raw).strip()
         if not line:
             continue
-        parts = [p.strip() for p in line.split("----")]
-        email = parts[0].lower()
-        password = ""
-        totp = ""
-        if len(parts) >= 3:
-            password = "----".join(parts[1:-1]).strip()
-            totp = parts[-1].replace(" ", "").strip()
-        elif len(parts) == 2:
-            password = parts[1]
+        cred = parse_cred_line(line)
+        if cred:
+            email = cred["email"]
+            password = cred["password"]
+            totp = cred["totp"]
+            mail_url = cred["mail_url"]
+        else:
+            email = line.split()[0].lower() if line.split() else ""
+            password = totp = mail_url = ""
         if "@" not in email:
             stats["bad"] += 1
             continue
@@ -1128,11 +1168,14 @@ def parse_member_lines(raw_lines: list[str]) -> tuple[list[str], dict[str, int]]
                 fields["password"] = password
             if totp:
                 fields["totp_secret"] = totp
+            if mail_url:
+                fields["mail_pickup_url"] = mail_url
             if fields:
                 db.update_account(int(existing["id"]), **fields)
                 stats["updated"] += 1
         else:
-            db.add_account({"email": email, "password": password, "totp_secret": totp, "proxy": "auto"})
+            db.add_account({"email": email, "password": password, "totp_secret": totp, "proxy": "auto",
+                            "mail_pickup_url": mail_url})
             stats["imported"] += 1
     return emails, stats
 

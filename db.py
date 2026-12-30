@@ -435,8 +435,14 @@ def add_account(data: dict[str, Any]) -> int:
                 data.get("prefer_workspace", "").strip() or "auto", "pending", now(), now(),
             ),
         )
+        extra = {}
         if data.get("kind"):
-            c.execute("UPDATE accounts SET kind=? WHERE id=?", (str(data["kind"]), int(cur.lastrowid)))
+            extra["kind"] = str(data["kind"])
+        if data.get("mail_pickup_url"):
+            extra["mail_pickup_url"] = str(data["mail_pickup_url"])
+        if extra:
+            cols = ",".join(f"{k}=?" for k in extra)
+            c.execute(f"UPDATE accounts SET {cols} WHERE id=?", [*extra.values(), int(cur.lastrowid)])
         c.commit()
         return int(cur.lastrowid)
 

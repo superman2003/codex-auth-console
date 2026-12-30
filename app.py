@@ -1895,20 +1895,24 @@ def api_team_import_creds():
         raw = raw.strip()
         if not raw:
             continue
-        parts = [p.strip() for p in raw.split("----")]
-        if len(parts) < 3 or not parts[0] or not parts[1]:
+        import team as team_mod2
+        cred = team_mod2.parse_cred_line(raw)
+        if not cred or not cred["password"]:
             bad.append(raw[:40])
             continue
-        email, pw, totp = parts[0], parts[1], parts[2].replace(" ", "")
+        email, pw, totp = cred["email"], cred["password"], cred["totp"].replace(" ", "")
+        murl = cred["mail_url"]
         acc = db.find_account_by_email(email)
         if acc:
             db.update_account(int(acc["id"]), password=pw, totp_secret=totp, kind="master",
+                              mail_pickup_url=murl or acc.get("mail_pickup_url") or "",
                               status="pending", error="")
             aid = int(acc["id"])
         else:
             aid = db.add_account({
                 "email": email, "password": pw, "totp_secret": totp,
                 "proxy": "auto", "rotate_sid": 0, "prefer_workspace": "auto", "kind": "master",
+                "mail_pickup_url": murl,
             })
         try:
             jid = manager.submit(aid)

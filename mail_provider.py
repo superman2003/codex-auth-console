@@ -123,11 +123,27 @@ def wait_for_code(email: str, *, timeout: float = 120.0, interval: float = 3.0,
         log(f"      接码: 等待 {email} 的验证码邮件中... 已有 {len(msgs)} 封")
     raise MailError(f"等待 {email} 的验证码邮件超时（{int(timeout)}s）")
 
+def _mail_ts_fresh(received_at: str, since_ts: float) -> bool:
+    """receivedAt(ISO) 是否晚于 since_ts。解析失败按新鲜处理（宁可用不错过）。"""
+    import datetime
+    s = (received_at or "").strip()
+    if not s:
+        return True
+    try:
+        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.timestamp() >= since_ts - 5
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: float = 4.0,
                         log: Optional[Callable[[str], None]] = None) -> str:
-    """veilimage 类直连取码 API：GET 返回里直接含 6 位验证码。"""
+    """直连取码 API（veilimage / 1381288 openapi 类）：
+    - 优先 message.code 字段（1381288 格式）且按 receivedAt 过滤旧邮件
+    - 兜底正则扫全文（veilimage 老式）"""
     log = log or (lambda _m: None)
     deadline = time.time() + timeout
+    since_ts = time.time() - 10
     while time.time() < deadline:
         try:
             r = requests.get(pickup_url, timeout=20)
@@ -135,9 +151,27 @@ def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: fl
                 txt = r.text or ""
                 try:
                     j = r.json()
-                    txt = txt + " " + str(j.get("code") or "") + " " + str(j.get("data") or "")
                 except ValueError:
-                    pass
+                    j = None
+                if isinstance(j, dict):
+                    msg = j.get("message")
+                    if isinstance(msg, dict):
+                        # 1381288 openapi/mail 格式
+                        if not _mail_ts_fresh(str(msg.get("receivedAt") or ""), since_ts):
+                            time.sleep(interval)
+                            continue
+                        code = str(msg.get("code") or "").strip()
+                        if _CODE_RE.fullmatch(code):
+                            log(f"pickup_url 接码成功: {code}")
+                            return code
+                        body = " ".join(str(msg.get(k) or "") for k in ("subject", "preview", "text", "body"))
+                        codes = _CODE_RE.findall(body)
+                        if codes:
+                            log(f"pickup_url 接码成功: {codes[0]}")
+                            return codes[0]
+                        time.sleep(interval)
+                        continue
+                    txt = txt + " " + str(j.get("code") or "") + " " + str(j.get("data") or "")
                 codes = _CODE_RE.findall(txt)
                 if codes:
                     log(f"pickup_url 接码成功: {codes[0]}")
