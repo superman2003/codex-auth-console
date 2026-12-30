@@ -170,12 +170,11 @@ def add_card(api: Any, account_id: str, card: dict[str, str], proxy: Optional[st
 # HAR 里这些操作走的是 admin.openai.com (x-admin-portal-* 链),
 # backend-api 下的同名端点接受普通 AT, 功能等价。
 
-def list_payment_methods(api: Any, account_id: str) -> list[dict[str, Any]]:
-    """列出 workspace 全部已绑卡。"""
+def list_payment_methods(api: Any, account_id: str) -> dict[str, Any]:
+    """列出 workspace 全部已绑卡。返回完整响应:
+    {payment_methods:[...], default_payment_method_id, backup_payment_method_enabled, ...}"""
     data = api._req("GET", "/payments/payment_methods", params={"account_id": account_id})
-    if isinstance(data, dict):
-        return data.get("payment_methods") or data.get("data") or []
-    return data if isinstance(data, list) else []
+    return data if isinstance(data, dict) else {"payment_methods": data if isinstance(data, list) else []}
 
 
 def set_default_card(api: Any, account_id: str, pm_id: str) -> dict[str, Any]:

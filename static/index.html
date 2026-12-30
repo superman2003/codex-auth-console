@@ -998,6 +998,8 @@ $("#team-seat-cost").onclick = async () => {
           <button class="btn sm" id="pay-preview-btn" type="button">预览金额</button>
           <label style="font-size:12px;display:flex;align-items:center;gap:4px">
             <input type="checkbox" id="pay-use-newcard"> 用新卡支付</label>
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px" title="付款成功后自动恢复原默认卡并删除新卡">
+            <input type="checkbox" id="pay-auto-cleanup" checked> 付完即焚</label>
           <span class="muted" style="font-size:12px">当前高级席位 ${d.current_premium_seats}</span>
         </div>
         <div id="pay-card-form" class="hidden" style="margin-top:6px;padding:8px;border:1px dashed var(--color-line);border-radius:6px">
@@ -1087,10 +1089,25 @@ async function payExecute(qty, expectMinor) {
       await api("/api/settings", { method: "POST", body: JSON.stringify({ pay_card: card }) });
     }
     const d = await api(`/api/team/${currentTeamId}/pay/execute`, { method: "POST",
-      body: JSON.stringify({ prolite_qty: qty, expect_amount_minor: expectMinor, use_new_card: useNew }) });
+      body: JSON.stringify({ prolite_qty: qty, expect_amount_minor: expectMinor, use_new_card: useNew,
+        auto_cleanup: $("#pay-auto-cleanup") ? $("#pay-auto-cleanup").checked : true }) });
+    const cl = d.cleanup || {};
+    let clTxt = "";
+    if (useNew && $("#pay-auto-cleanup") && $("#pay-auto-cleanup").checked) {
+      if (cl.deleted) {
+        const verifyTxt = cl.verified === true ? "（已验证：卡列表中不存在）" : cl.verified === false ? "（⚠️验证存疑，请检查卡管理）" : "";
+        clTxt = `<br><div style="margin-top:6px;padding:6px 10px;background:#e7f2ea;border:1px solid #c8ddce;border-radius:5px;font-size:13px;color:#2e6b45">
+          <b>✔ 删卡成功</b> —— 新卡 ${esc(d.pm)} 已从 workspace 删除${verifyTxt}${cl.default_restored ? "，默认卡已恢复原卡" : ""}</div>`;
+        toast("✔ 删卡成功: " + d.pm);
+      } else {
+        clTxt = `<br><div style="margin-top:6px;padding:6px 10px;background:var(--color-danger-soft,#fbeaea);border:1px solid #efc7bc;border-radius:5px;font-size:13px;color:var(--color-danger)">
+          <b>✘ 删卡失败</b> —— ${esc(cl.delete_error || cl.default_restore_error || "未知原因")}，请到下方卡管理手动删除</div>`;
+        toast("删卡失败，请手动处理", "error");
+      }
+    }
     out.innerHTML = `<div style="padding:10px;border:1px solid var(--color-accent);border-radius:6px">
       ${badge("success")} <b>支付成功</b> —— 扣款 $${(d.charged_minor / 100).toFixed(2)} ${esc((d.currency || "usd").toUpperCase())},
-      高级席位已开到 ${qty} 个 (${esc(d.pm === "default" ? "默认卡" : "新卡")})</div>`;
+      高级席位已开到 ${qty} 个 (${esc(d.pm === "default" ? "默认卡" : "新卡")})${clTxt}</div>`;
     toast("支付成功");
   } catch (e) {
     out.innerHTML = `<span style="color:var(--color-danger)">支付失败: ${esc(e.message || e)}</span>

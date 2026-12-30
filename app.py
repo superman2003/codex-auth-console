@@ -1765,18 +1765,47 @@ def api_team_pay_execute(cid: int):
         if expect >= 0 and int(pv["amount"]) > expect:
             return err(409, f"金额上涨: 确认时 {expect} 现在 {pv['amount']}, 已中止未扣款, 请重新预览")
         pm_id = None
+        prev_default = None
         if use_new_card:
             card = {k: db.get_setting(f"pay_card_{k}") for k in
                     ("number", "cvc", "exp_year", "exp_month", "name", "line1", "city", "state", "postal_code", "country")}
             if not card.get("number") or not card.get("cvc"):
                 return err(400, "新卡信息不完整, 先在设置区填卡")
+            # 加卡前记下原默认卡 —— 付完要恢复+焚毁新卡
+            try:
+                pmdata = payauto.list_payment_methods(api, cfg["workspace_id"])
+                prev_default = pmdata.get("default_payment_method_id") or (pmdata.get("default_payment_methods") or {}).get("subscription")
+            except Exception:  # noqa: BLE001
+                prev_default = None
             pm_id = payauto.add_card(api, cfg["workspace_id"], card)
         res = payauto.execute_update(api, cfg["workspace_id"], cur_default, target,
                                      pv["flow_id"], pv["mutation_attempt_id"],
                                      payment_method_id=pm_id)
         db.team_log(cid, "pay", "", f"高级席位 {cur_prolite}→{target} 扣款执行 amount={pv['amount']}{pv['currency']} pm={pm_id or '默认卡'}")
+        # 付完即焚: 恢复原默认卡 → 删新卡 (use_new_card 且未显式关闭时)
+        cleanup: dict[str, Any] = {}
+        auto_cleanup = bool(b.get("auto_cleanup", True))
+        if use_new_card and pm_id and auto_cleanup:
+            if prev_default and prev_default != pm_id:
+                try:
+                    payauto.set_default_card(api, cfg["workspace_id"], prev_default)
+                    cleanup["default_restored"] = True
+                except Exception as exc:  # noqa: BLE001
+                    cleanup["default_restore_error"] = str(exc)[:120]
+            try:
+                payauto.delete_card(api, cfg["workspace_id"], pm_id)
+                # 删后验证: 重新列卡确认这张卡真的没了
+                try:
+                    remain = payauto.list_payment_methods(api, cfg["workspace_id"]).get("payment_methods") or []
+                    cleanup["verified"] = all((m.get("id") or m.get("payment_method_id")) != pm_id for m in remain)
+                except Exception:  # noqa: BLE001
+                    cleanup["verified"] = None
+                cleanup["deleted"] = True
+                db.team_log(cid, "card_burn", "", f"付完即焚: 新卡 {pm_id} 已删(验证{'通过' if cleanup['verified'] else '存疑'}), 默认卡恢复 {prev_default}")
+            except Exception as exc:  # noqa: BLE001
+                cleanup["delete_error"] = str(exc)[:120]
         return jsonify({"ok": True, "charged_minor": pv["amount"], "currency": pv["currency"],
-                        "pm": pm_id or "default", "result": res})
+                        "pm": pm_id or "default", "cleanup": cleanup, "result": res})
     except payauto.PayError as exc:
         db.team_log(cid, "pay_fail", "", str(exc)[:200])
         return err(400, str(exc))
@@ -1794,15 +1823,18 @@ def api_team_cards_list(cid: int):
         return e
     try:
         import payauto
-        methods = payauto.list_payment_methods(api, cfg["workspace_id"])
+        data = payauto.list_payment_methods(api, cfg["workspace_id"])
+        methods = data.get("payment_methods") or []
+        default_pm = data.get("default_payment_method_id") or (data.get("default_payment_methods") or {}).get("subscription")
         cards = []
         for m in methods:
             c = (m.get("card") or m) if isinstance(m, dict) else {}
+            pmid = m.get("id") or m.get("payment_method_id")
             cards.append({
-                "id": m.get("id") or m.get("payment_method_id"),
+                "id": pmid,
                 "brand": c.get("brand"), "last4": c.get("last4"),
                 "exp_month": c.get("exp_month"), "exp_year": c.get("exp_year"),
-                "is_default": bool(m.get("is_default") or m.get("default")),
+                "is_default": pmid == default_pm,
                 "is_backup": bool(m.get("is_backup") or m.get("backup")),
                 "raw": m,
             })
