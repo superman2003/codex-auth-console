@@ -1760,10 +1760,10 @@ def api_team_pay_execute(cid: int):
         cur_default, cur_prolite = _pay_quantities(api, 0)
         if target <= cur_prolite:
             return err(400, f"目标数({target})必须大于当前高级席位数({cur_prolite})")
-        # 双检: 重新预览, 金额漂移则中止
+        # 双检: 重新预览, 涨价才中止, 降价/不变直接放行
         pv = payauto.preview_update(api, cfg["workspace_id"], cur_default, target)
-        if expect >= 0 and int(pv["amount"]) != expect:
-            return err(409, f"金额已变动: 确认时 {expect} 现在 {pv['amount']}, 已中止未扣款, 请重新预览")
+        if expect >= 0 and int(pv["amount"]) > expect:
+            return err(409, f"金额上涨: 确认时 {expect} 现在 {pv['amount']}, 已中止未扣款, 请重新预览")
         pm_id = None
         if use_new_card:
             card = {k: db.get_setting(f"pay_card_{k}") for k in
