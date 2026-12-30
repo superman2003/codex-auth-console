@@ -1138,7 +1138,15 @@ def parse_member_lines(raw_lines: list[str]) -> tuple[list[str], dict[str, int]]
     emails: list[str] = []
     stats = {"imported": 0, "updated": 0, "plain": 0, "bad": 0}
     seen: set[str] = set()
+    # 预处理: 裸 URL 行(无@无空格)拼回上一行 —— 兼容凭证和接码地址分两行粘贴的格式
+    merged: list[str] = []
     for raw in raw_lines:
+        t = str(raw).strip()
+        if t.lower().startswith(("http://", "https://")) and "@" not in t and len(t.split()) == 1 and merged:
+            merged[-1] = merged[-1] + " " + t
+        else:
+            merged.append(t)
+    for raw in merged:
         line = str(raw).strip()
         if not line:
             continue
