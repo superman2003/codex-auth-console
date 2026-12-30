@@ -960,6 +960,29 @@ def api_team_delete_config(cid: int):
     return jsonify({"ok": True})
 
 
+def _import_expiry(token: str, workspace_id: str) -> str:
+    """导入母号时查订阅到期时间, 尽力而为不阻塞。"""
+    import masterauto
+    try:
+        spec, _ = resolve_account_spec("", "master-import", db.default_proxy())
+    except RuntimeError:
+        spec = ""
+    try:
+        if spec:
+            with ProxyLease(spec, rotate_sid=False, strict=False) as proxy_url:
+                return masterauto.query_expiry(token, workspace_id, proxy_url=proxy_url)
+        return masterauto.query_expiry(token, workspace_id)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _name_with_import_expiry(base: str, token: str, workspace_id: str) -> str:
+    import masterauto
+    base2 = masterauto._strip_expiry_from_name(base)
+    expiry = _import_expiry(token, workspace_id)
+    return masterauto._name_with_expiry(base2, expiry)
+
+
 @app.post("/api/team/import")
 def api_team_import():
     """导入母号：chatgpt.com Cookie 或 access_token → 创建/更新 Team 配置。"""
@@ -978,7 +1001,8 @@ def api_team_import():
         return jsonify({"preview": True, "email": fields["email"], "plan_type": fields["plan_type"],
                         "workspace_id": fields["workspace_id"]})
     payload = {
-        "name": fields["name"], "owner_account_id": 0,
+        "name": _name_with_import_expiry(fields["name"], fields["token_override"], fields["workspace_id"]),
+        "owner_account_id": 0,
         "token_override": fields["token_override"], "token_exp": fields["token_exp"],
         "cookie": fields["cookie"], "workspace_id": fields["workspace_id"],
         "role": (b.get("role") or "standard-user"), "seat_type": (b.get("seat_type") or "prolite"),
@@ -1008,8 +1032,10 @@ def api_team_import_into(cid: int):
             workspace_id=(b.get("workspace_id") or "").strip())
     except team_mod.TeamError as exc:
         return err(400, str(exc))
+    base = str(cfg.get("name") or fields["email"] or "")
+    new_name = _name_with_import_expiry(base, fields["token_override"], fields["workspace_id"])
     db.team_update_config(cid, token_override=fields["token_override"], token_exp=fields["token_exp"],
-                          cookie=fields["cookie"], workspace_id=fields["workspace_id"])
+                          cookie=fields["cookie"], workspace_id=fields["workspace_id"], name=new_name)
     return jsonify({"ok": True, "email": fields["email"], "plan_type": fields["plan_type"],
                     "workspace_id": fields["workspace_id"]})
 
