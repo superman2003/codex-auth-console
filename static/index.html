@@ -994,7 +994,7 @@ $("#team-seat-cost").onclick = async () => {
         <b>开通高级席位（自动支付）</b>
         <div class="row" style="margin-top:6px;align-items:flex-end;flex-wrap:wrap;gap:8px">
           <div class="field" style="flex:0 0 150px"><label>目标高级席位数</label>
-            <input id="pay-qty" type="number" min="${d.target_premium_seats}" value="8"></div>
+            <input id="pay-qty" type="number" min="${d.target_premium_seats}" value="${d.target_premium_seats}"></div>
           <button class="btn sm" id="pay-preview-btn" type="button">预览金额</button>
           <label style="font-size:12px;display:flex;align-items:center;gap:4px">
             <input type="checkbox" id="pay-use-newcard" checked> 用新卡支付</label>
