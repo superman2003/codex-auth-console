@@ -309,6 +309,7 @@ class CodexAuthClient:
         self.auth_session: dict[str, Any] = {}
         self.mfa_factor_id: str = ""
         self.workspaces: list[dict[str, Any]] = []
+        self._last_page_type = ""
         self.code: str = ""
         self.continue_url: str = ""
         self.egress_ip: str = ""
@@ -419,6 +420,7 @@ class CodexAuthClient:
         self._save_session(data)
         sess = data.get("oai-client-auth-session") or {}
         self.workspaces = sess.get("workspaces") or []
+        self._last_page_type = (data.get("page") or {}).get("type", "") if isinstance(data, dict) else ""
         self.log(f"[5/7] mfa/verify -> {resp.status_code} page={data.get('page', {}).get('type')} "
                  f"workspaces={[(w.get('kind'), w.get('name')) for w in self.workspaces]}")
         return data
@@ -459,7 +461,9 @@ class CodexAuthClient:
         if page == "email_otp_send" or ("email-otp/send" in (self.continue_url or "") and not self._code_from_url(self.continue_url)):
             data = self.send_email_otp()
             page = (data.get("page") or {}).get("type", "")
-        if page in ("email_otp_verification", "email_otp_verify") or "email-otp/validate" in (self.continue_url or ""):
+        if (page in ("email_otp_verification", "email_otp_verify")
+                or "email-otp/validate" in (self.continue_url or "")
+                or ("otp" in page and page != "email_otp_send")):
             if not email_code_provider:
                 raise AuthError("该账号要求邮箱验证码（email OTP）验证，但未配置接码方式", step="email_otp")
             self.log("      需要邮箱验证码，等待接码 API 取码...")
@@ -483,7 +487,9 @@ class CodexAuthClient:
                 if "email-otp" in self.continue_url:
                     raise AuthError("该账号要求邮箱验证码（email OTP）二次验证，通常为 IP 风控触发；"
                                     "请换干净的代理 IP 后重试", step="email_otp")
-                raise AuthError("没有可选 workspace", step="workspace_select")
+                last_page = getattr(self, "_last_page_type", "") or "?"
+                raise AuthError(f"没有可选 workspace (page={last_page} continue={self.continue_url[:120] or '空'})",
+                                step="workspace_select")
             chosen = None
             if prefer_kind:
                 chosen = next((w for w in self.workspaces if w.get("kind") == prefer_kind), None)
