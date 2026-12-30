@@ -488,6 +488,9 @@ class CodexAuthClient:
                     raise AuthError("该账号要求邮箱验证码（email OTP）二次验证，通常为 IP 风控触发；"
                                     "请换干净的代理 IP 后重试", step="email_otp")
                 last_page = getattr(self, "_last_page_type", "") or "?"
+                if "add-phone" in (self.continue_url or "") or "add_phone" in last_page:
+                    raise AuthError("该账号被 OpenAI 要求绑定手机号验证 (add-phone)，协议登录无法自动完成"
+                                    " —— 需在浏览器人工绑一次手机后再用", step="add_phone")
                 raise AuthError(f"没有可选 workspace (page={last_page} continue={self.continue_url[:120] or '空'})",
                                 step="workspace_select")
             chosen = None

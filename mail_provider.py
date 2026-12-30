@@ -115,6 +115,8 @@ def wait_for_code(email: str, *, timeout: float = 120.0, interval: float = 3.0,
         try:
             msgs = fetch_messages(email)
         except MailError as exc:
+            if "不在" in str(exc) and "范围" in str(exc):
+                raise MailError(f"{email} 的域名不在 CloudMail 服务范围且无其他接码通道，无法接收验证码") from exc
             log(f"      接码: {exc}（继续等待）")
             continue
         code = find_code_in_messages(msgs, since_ts=since)
