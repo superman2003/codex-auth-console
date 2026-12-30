@@ -1,0 +1,12 @@
+ * Serving Flask app 'app'
+ * Debug mode: off
+WARNING: This is a development server. Do not use it in a production deployment. Use a production WSGI server instead.
+ * Running on http://127.0.0.1:8787
+Press CTRL+C to quit
+127.0.0.1 - - [29/Dec/2026 20:30:31] "GET /api/accounts HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 20:30:41] "GET /api/team/37/logs HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 20:30:41] "GET /api/team/37/seats HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 20:30:41] "GET /api/sub2api/poolwatch HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 20:30:41] "GET /api/team/37/logs HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 20:30:46] "GET /api/accounts HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 20:30:53] "GET /api/team/37/snapshot HTTP/1.1" 200 -

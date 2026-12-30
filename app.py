@@ -271,6 +271,8 @@ def api_settings_get():
         "proxybind_enabled": db.get_setting("proxybind_enabled", "0") == "1",
         "proxybind_template": db.get_setting("proxybind_template", ""),
         "proxybind_count": db.proxy_binding_count(),
+        "pay_card_set": bool(db.get_setting("pay_card_number", "")),
+        "pay_card_last4": (db.get_setting("pay_card_number", "") or "")[-4:],
     })
 
 
@@ -300,6 +302,11 @@ def api_settings_set():
         if tpl and "{sid}" not in tpl:
             return err(400, "代理模板必须包含 {sid} 占位符 —— 没有它无法保证一一对应不重复")
         db.set_setting("proxybind_template", tpl)
+    if isinstance(body.get("pay_card"), dict):
+        for k in ("number", "cvc", "exp_year", "exp_month", "name", "line1", "city", "state", "postal_code", "country"):
+            v = str(body["pay_card"].get(k) or "").strip()
+            if v:
+                db.set_setting(f"pay_card_{k}", v)
     return jsonify({"ok": True, "default_proxy": db.default_proxy(),
                     "sub2api_url": db.get_setting("sub2api_url", ""),
                     "sub2api_key_set": bool(db.get_setting("sub2api_key", ""))})
@@ -1697,3 +1704,94 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8787)
     args = parser.parse_args()
     app.run(host=args.host, port=args.port, threaded=True, debug=False)
+
+
+# ── 高级席位自动支付（payauto）─────────────────────────────────
+def _pay_context(cid: int):
+    cfg = db.team_get_config(cid)
+    if not cfg:
+        return None, None, err(404, "配置不存在")
+    try:
+        api = team_mod.build_api(cfg)
+    except team_mod.TeamError as exc:
+        return cfg, None, err(400, str(exc))
+    return cfg, api, None
+
+
+def _pay_quantities(api, target_prolite: int):
+    sub = api.subscription()
+    cap = sub.get("seat_capacity") or []
+    cur_default = team_mod._renewal_count(cap, "default")
+    cur_prolite = team_mod._renewal_count(cap, "prolite")
+    return cur_default, cur_prolite
+
+
+@app.post("/api/team/<int:cid>/pay/preview")
+def api_team_pay_preview(cid: int):
+    """指定 prolite 目标总数的金额预览, 只读不产生变更。"""
+    cfg, api, e = _pay_context(cid)
+    if e:
+        return e
+    b = request.get_json(silent=True) or {}
+    target = int(b.get("prolite_qty") or 0)
+    try:
+        cur_default, cur_prolite = _pay_quantities(api, 0)
+        if target <= cur_prolite:
+            return err(400, f"目标数({target})必须大于当前高级席位数({cur_prolite})")
+        import payauto
+        pv = payauto.preview_update(api, cfg["workspace_id"], cur_default, target)
+        return jsonify({
+            "ok": True,
+            "amount_minor": pv["amount"],
+            "currency": (pv["currency"] or "usd").upper(),
+            "card": pv["card"],
+            "current_prolite": cur_prolite,
+            "target_prolite": target,
+            "current_default": cur_default,
+            "has_payment_method": bool(pv["card"]),
+        })
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    finally:
+        team_mod.close_api(api)
+
+
+@app.post("/api/team/<int:cid>/pay/execute")
+def api_team_pay_execute(cid: int):
+    """确认付款执行。安全双检: 服务端重新预览, 金额与用户确认值不一致则中止。"""
+    cfg, api, e = _pay_context(cid)
+    if e:
+        return e
+    b = request.get_json(silent=True) or {}
+    target = int(b.get("prolite_qty") or 0)
+    expect = int(b.get("expect_amount_minor") or -1)
+    use_new_card = bool(b.get("use_new_card"))
+    import payauto
+    try:
+        cur_default, cur_prolite = _pay_quantities(api, 0)
+        if target <= cur_prolite:
+            return err(400, f"目标数({target})必须大于当前高级席位数({cur_prolite})")
+        # 双检: 重新预览, 金额漂移则中止
+        pv = payauto.preview_update(api, cfg["workspace_id"], cur_default, target)
+        if expect >= 0 and int(pv["amount"]) != expect:
+            return err(409, f"金额已变动: 确认时 {expect} 现在 {pv['amount']}, 已中止未扣款, 请重新预览")
+        pm_id = None
+        if use_new_card:
+            card = {k: db.get_setting(f"pay_card_{k}") for k in
+                    ("number", "cvc", "exp_year", "exp_month", "name", "line1", "city", "state", "postal_code", "country")}
+            if not card.get("number") or not card.get("cvc"):
+                return err(400, "新卡信息不完整, 先在设置区填卡")
+            pm_id = payauto.add_card(api, cfg["workspace_id"], card)
+        res = payauto.execute_update(api, cfg["workspace_id"], cur_default, target,
+                                     pv["flow_id"], pv["mutation_attempt_id"],
+                                     payment_method_id=pm_id)
+        db.team_log(cid, "pay", "", f"高级席位 {cur_prolite}→{target} 扣款执行 amount={pv['amount']}{pv['currency']} pm={pm_id or '默认卡'}")
+        return jsonify({"ok": True, "charged_minor": pv["amount"], "currency": pv["currency"],
+                        "pm": pm_id or "default", "result": res})
+    except payauto.PayError as exc:
+        db.team_log(cid, "pay_fail", "", str(exc)[:200])
+        return err(400, str(exc))
+    except team_mod.TeamError as exc:
+        return err(400, str(exc))
+    finally:
+        team_mod.close_api(api)

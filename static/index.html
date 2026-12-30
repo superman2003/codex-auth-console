@@ -988,14 +988,105 @@ $("#team-seat-cost").onclick = async () => {
             <td>${d.has_payment_method ? badge("success") + " 已绑定" : badge("failed") + " 未绑定"}</td></tr>
         </tbody>
       </table>
-      <div class="muted" style="font-size:12px;margin-top:4px">只读预览，不会产生任何订阅变更。价格为 OpenAI 账单系统实时报价（${esc(cur)}）。</div>`;
+      <div class="muted" style="font-size:12px;margin-top:4px">只读预览，不会产生任何订阅变更。价格为 OpenAI 账单系统实时报价（${esc(cur)}）。</div>
+      <hr style="border:none;border-top:1px solid var(--color-line);margin:12px 0">
+      <div style="max-width:640px">
+        <b>开通高级席位（自动支付）</b>
+        <div class="row" style="margin-top:6px;align-items:flex-end;flex-wrap:wrap;gap:8px">
+          <div class="field" style="flex:0 0 150px"><label>目标高级席位数</label>
+            <input id="pay-qty" type="number" min="${d.target_premium_seats}" value="${d.target_premium_seats}"></div>
+          <button class="btn sm" id="pay-preview-btn" type="button">预览金额</button>
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px">
+            <input type="checkbox" id="pay-use-newcard"> 用新卡支付</label>
+          <span class="muted" style="font-size:12px">当前高级席位 ${d.current_premium_seats}</span>
+        </div>
+        <div id="pay-card-form" class="hidden" style="margin-top:6px;padding:8px;border:1px dashed var(--color-line);border-radius:6px">
+          <div class="row" style="flex-wrap:wrap;gap:6px">
+            <input id="pc-number" placeholder="卡号" style="flex:1 1 180px">
+            <input id="pc-exp" placeholder="MM/YY" style="flex:0 0 80px">
+            <input id="pc-cvc" placeholder="CVC" style="flex:0 0 70px">
+            <input id="pc-name" placeholder="持卡人" style="flex:0 0 110px">
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">
+            <input id="pc-line1" placeholder="账单地址行" style="flex:1 1 180px">
+            <input id="pc-city" placeholder="城市" style="flex:0 0 100px">
+            <input id="pc-state" placeholder="州" style="flex:0 0 60px">
+            <input id="pc-postal" placeholder="邮编" style="flex:0 0 80px">
+            <input id="pc-country" placeholder="国家" value="US" style="flex:0 0 60px">
+          </div>
+          <div class="muted" style="font-size:11px;margin-top:4px">卡信息保存在本控制台设置中，仅用于支付执行</div>
+        </div>
+        <div id="pay-result" style="margin-top:8px"></div>
+      </div>`;
     panel.classList.remove("hidden");
+    $("#pay-use-newcard").onchange = (ev) => $("#pay-card-form").classList.toggle("hidden", !ev.target.checked);
+    $("#pay-preview-btn").onclick = payPreview;
+    window.__payConfirmRendered = false;
   } catch (e) {
     toast("查询失败: " + (e.message || e), "error");
   } finally {
     btn.disabled = false; btn.textContent = "高级席位价格";
   }
 };
+
+/* ---------------- 高级席位支付 ---------------- */
+async function payPreview() {
+  const qty = parseInt($("#pay-qty").value || "0", 10);
+  if (!qty) { toast("填目标席位数", "error"); return; }
+  const btn = $("#pay-preview-btn"), out = $("#pay-result");
+  btn.disabled = true; btn.textContent = "预览中…";
+  out.innerHTML = "";
+  try {
+    const d = await api(`/api/team/${currentTeamId}/pay/preview`, { method: "POST",
+      body: JSON.stringify({ prolite_qty: qty }) });
+    const cur = d.currency || "USD";
+    const money = (d.amount_minor / 100).toFixed(2);
+    const cardTxt = d.has_payment_method
+      ? `${esc(d.card.card_brand || "card")} ****${esc(d.card.card_last4 || "")}`
+      : '<span style="color:var(--color-danger)">未绑卡 —— 必须勾选「用新卡支付」</span>';
+    const canPay = d.has_payment_method || $("#pay-use-newcard").checked;
+    out.innerHTML = `
+      <div style="padding:10px;border:1px solid var(--color-accent);border-radius:6px;background:var(--color-paper-2)">
+        <div style="font-size:15px">立即应付: <b class="mono" style="color:var(--color-accent);font-size:19px">$${money} ${esc(cur)}</b>
+          <span class="muted" style="font-size:12px">(高级席位 ${d.current_prolite} → ${d.target_prolite}, 按周期折算)</span></div>
+        <div style="font-size:12px;margin-top:4px">支付方式: ${cardTxt}${$("#pay-use-newcard").checked ? " → 新卡" : ""}</div>
+        <button class="btn sm" id="pay-confirm-btn" type="button" style="margin-top:8px" ${canPay ? "" : "disabled"}>确认支付 $${money}</button>
+        <span class="muted" style="font-size:11px;margin-left:6px">点击后立即扣款, 不可撤销</span>
+      </div>`;
+    if (canPay) $("#pay-confirm-btn").onclick = () => payExecute(qty, d.amount_minor);
+  } catch (e) {
+    out.innerHTML = `<span style="color:var(--color-danger)">预览失败: ${esc(e.message || e)}</span>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "预览金额";
+  }
+}
+
+async function payExecute(qty, expectMinor) {
+  const btn = $("#pay-confirm-btn"), out = $("#pay-result");
+  btn.disabled = true; btn.textContent = "支付中…";
+  const useNew = $("#pay-use-newcard").checked;
+  try {
+    if (useNew) {
+      const exp = ($("#pc-exp").value || "").split("/");
+      const card = { number: $("#pc-number").value, cvc: $("#pc-cvc").value,
+        exp_month: exp[0] || "", exp_year: exp[1] || "", name: $("#pc-name").value,
+        line1: $("#pc-line1").value, city: $("#pc-city").value, state: $("#pc-state").value,
+        postal_code: $("#pc-postal").value, country: $("#pc-country").value };
+      if (!card.number || !card.cvc || exp.length !== 2) throw new Error("卡信息不完整");
+      await api("/api/settings", { method: "POST", body: JSON.stringify({ pay_card: card }) });
+    }
+    const d = await api(`/api/team/${currentTeamId}/pay/execute`, { method: "POST",
+      body: JSON.stringify({ prolite_qty: qty, expect_amount_minor: expectMinor, use_new_card: useNew }) });
+    out.innerHTML = `<div style="padding:10px;border:1px solid var(--color-accent);border-radius:6px">
+      ${badge("success")} <b>支付成功</b> —— 扣款 $${(d.charged_minor / 100).toFixed(2)} ${esc((d.currency || "usd").toUpperCase())},
+      高级席位已开到 ${qty} 个 (${esc(d.pm === "default" ? "默认卡" : "新卡")})</div>`;
+    toast("支付成功");
+  } catch (e) {
+    out.innerHTML = `<span style="color:var(--color-danger)">支付失败: ${esc(e.message || e)}</span>
+      <div class="muted" style="font-size:12px;margin-top:4px">若提示金额变动, 重新点「预览金额」再确认</div>`;
+    btn.disabled = false; btn.textContent = "重试支付";
+  }
+}
 
 
 /* ---------------- 本车智商 ---------------- */
