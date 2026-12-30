@@ -994,20 +994,20 @@ $("#team-seat-cost").onclick = async () => {
         <b>开通高级席位（自动支付）</b>
         <div class="row" style="margin-top:6px;align-items:flex-end;flex-wrap:wrap;gap:8px">
           <div class="field" style="flex:0 0 150px"><label>目标高级席位数</label>
-            <input id="pay-qty" type="number" min="${d.target_premium_seats}" value="${d.target_premium_seats}"></div>
+            <input id="pay-qty" type="number" min="${d.target_premium_seats}" value="${Math.max(8, d.target_premium_seats)}"></div>
           <button class="btn sm" id="pay-preview-btn" type="button">预览金额</button>
           <label style="font-size:12px;display:flex;align-items:center;gap:4px">
-            <input type="checkbox" id="pay-use-newcard"> 用新卡支付</label>
+            <input type="checkbox" id="pay-use-newcard" checked> 用新卡支付</label>
           <label style="font-size:12px;display:flex;align-items:center;gap:4px" title="付款成功后自动恢复原默认卡并删除新卡">
             <input type="checkbox" id="pay-auto-cleanup" checked> 付完即焚</label>
           <span class="muted" style="font-size:12px">当前高级席位 ${d.current_premium_seats}</span>
         </div>
-        <div id="pay-card-form" class="hidden" style="margin-top:6px;padding:8px;border:1px dashed var(--color-line);border-radius:6px">
+        <div id="pay-card-form" style="margin-top:6px;padding:8px;border:1px dashed var(--color-line);border-radius:6px">
           <div class="row" style="flex-wrap:wrap;gap:6px">
             <input id="pc-number" placeholder="卡号" style="flex:1 1 180px">
             <input id="pc-exp" placeholder="MM/YY" style="flex:0 0 80px">
             <input id="pc-cvc" placeholder="CVC" style="flex:0 0 70px">
-            <input id="pc-name" placeholder="持卡人" style="flex:0 0 110px">
+            <input id="pc-name" placeholder="持卡人" value="John Smith" style="flex:0 0 110px">
           </div>
           <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">
             <input id="pc-line1" placeholder="账单地址行" value="10880 Wilshire Blvd" style="flex:1 1 180px">
