@@ -98,14 +98,45 @@ def stripe_confirm_card(client_secret: str, card: dict[str, str], proxy: Optiona
     """卡直连 stripe confirm。成功返回 payment_method id (pm_xxx)。
     需要 3DS 时抛 PayError(need_action=True)。"""
     seti_id = client_secret.split("_secret_")[0]
-    # stripe.js 必带的设备指纹三件套 —— 缺失是 Radar 判机器人的强信号
-    guid, muid, sid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    # 设备指纹与归因元数据 —— 按真实浏览器抓包复刻(新支付抓包.har):
+    # 都在 payment_method_data 内部 + 顶层各一份, hcaptcha_token 无法伪造故缺省
+    import secrets as _sec
+    guid = str(uuid.uuid4()) + _sec.token_hex(3)
+    muid = str(uuid.uuid4()) + _sec.token_hex(3)
+    sid = str(uuid.uuid4()) + _sec.token_hex(3)
+    csid = str(uuid.uuid4())
+    attr = {
+        "client_session_id": csid,
+        "elements_session_config_id": str(uuid.uuid4()),
+        "elements_session_id": f"elements_session_{_sec.token_hex(6)}",
+    }
     form = {
-        "guid": guid,
-        "muid": muid,
-        "sid": sid,
-        "payment_method_data[client_attribution_metadata][client_session_id]": str(uuid.uuid4()),
-        "client_attribution_metadata[client_session_id]": str(uuid.uuid4()),
+        "_stripe_version": "2025-03-31.basil",
+        "use_stripe_sdk": "true",
+        "radar_options[had_webmcp_usage]": "false",
+        "client_attribution_metadata[client_session_id]": csid,
+        "client_attribution_metadata[elements_session_config_id]": attr["elements_session_config_id"],
+        "client_attribution_metadata[elements_session_id]": attr["elements_session_id"],
+        "client_attribution_metadata[merchant_integration_additional_elements][0]": "payment",
+        "client_attribution_metadata[merchant_integration_additional_elements][1]": "address",
+        "client_attribution_metadata[merchant_integration_source]": "elements",
+        "client_attribution_metadata[merchant_integration_subtype]": "payment-element",
+        "client_attribution_metadata[merchant_integration_version]": "2021",
+        "client_attribution_metadata[payment_intent_creation_flow]": "standard",
+        "client_attribution_metadata[payment_method_selection_flow]": "merchant_specified",
+        "payment_method_data[client_attribution_metadata][client_session_id]": csid,
+        "payment_method_data[client_attribution_metadata][elements_session_config_id]": attr["elements_session_config_id"],
+        "payment_method_data[client_attribution_metadata][elements_session_id]": attr["elements_session_id"],
+        "payment_method_data[client_attribution_metadata][merchant_integration_additional_elements][0]": "payment",
+        "payment_method_data[client_attribution_metadata][merchant_integration_additional_elements][1]": "address",
+        "payment_method_data[client_attribution_metadata][merchant_integration_source]": "elements",
+        "payment_method_data[client_attribution_metadata][merchant_integration_subtype]": "payment-element",
+        "payment_method_data[client_attribution_metadata][merchant_integration_version]": "2021",
+        "payment_method_data[client_attribution_metadata][payment_intent_creation_flow]": "standard",
+        "payment_method_data[client_attribution_metadata][payment_method_selection_flow]": "merchant_specified",
+        "payment_method_data[guid]": guid,
+        "payment_method_data[muid]": muid,
+        "payment_method_data[sid]": sid,
         "return_url": "https://admin.openai.com/workspace/billing",
         "payment_method_data[allow_redisplay]": "always",
         "payment_method_data[billing_details][name]": card.get("name") or "card holder",
@@ -114,6 +145,7 @@ def stripe_confirm_card(client_secret: str, card: dict[str, str], proxy: Optiona
         "payment_method_data[billing_details][address][country]": card.get("country") or "US",
         "payment_method_data[billing_details][address][postal_code]": card.get("postal_code") or "",
         "payment_method_data[billing_details][address][state]": card.get("state") or "",
+        "payment_method_data[billing_details][phone]": card.get("phone") or "",
         "payment_method_data[type]": "card",
         "payment_method_data[card][number]": card["number"].replace(" ", ""),
         "payment_method_data[card][cvc]": card["cvc"],
@@ -122,7 +154,7 @@ def stripe_confirm_card(client_secret: str, card: dict[str, str], proxy: Optiona
         "payment_method_data[pasted_fields]": "number",
         "payment_method_data[payment_user_agent]": "stripe.js/409dbefc85; stripe-js-v3/409dbefc85; payment-element",
         "payment_method_data[referrer]": "https://admin.openai.com",
-        "payment_method_data[time_on_page]": "20000",
+        "payment_method_data[time_on_page]": str(15000 + int(_sec.token_hex(2), 16) % 25000),
         "key": STRIPE_PK,
         "client_secret": client_secret,
         "expected_payment_method_type": "card",
