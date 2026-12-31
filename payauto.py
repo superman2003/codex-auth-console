@@ -94,105 +94,119 @@ def create_setup_intent(api: Any, account_id: str) -> str:
     return secret
 
 
+def _stripe_session(proxy: Optional[str] = None):
+    """curl_cffi Chrome TLS 指纹 —— 裸 python-requests 的 TLS 特征在 Stripe 门神眼里一眼机器人
+    (teamspace 实证: 全程 curl_cffi impersonate)。"""
+    from curl_cffi import requests as creq
+    s = creq.Session(impersonate="chrome")
+    if proxy:
+        s.proxies = {"http": proxy, "https": proxy}
+    return s
+
+
+def _stripe_err(data: dict) -> "PayError":
+    err = data.get("error") or {}
+    detail = err.get("message") or str(data)[:200]
+    extras = []
+    if err.get("decline_code"):
+        extras.append(f"decline_code={err['decline_code']}")
+    if err.get("type"):
+        extras.append(f"type={err['type']}")
+    if extras:
+        detail = f"{detail} ({', '.join(extras)})"
+    return PayError(f"stripe 拒绝: {detail}")
+
+
+def stripe_tokenize_card(card: dict[str, str], guid: str, muid: str, sid: str,
+                         proxy: Optional[str] = None) -> str:
+    """第一步: 卡单独 tokenize (POST /v1/payment_methods) —— 低风险动作。
+    teamspace 实证模式: 卡号绝不直接进 confirm, 那是盗刷教科书姿势。"""
+    form = {
+        "key": STRIPE_PK,
+        "type": "card",
+        "card[number]": card["number"].replace(" ", ""),
+        "card[cvc]": card["cvc"],
+        "card[exp_month]": str(card["exp_month"]).zfill(2),
+        "card[exp_year]": str(card["exp_year"])[-2:],
+        "billing_details[name]": card.get("name") or "card holder",
+        "billing_details[address][line1]": card.get("line1") or "",
+        "billing_details[address][city]": card.get("city") or "",
+        "billing_details[address][country]": card.get("country") or "US",
+        "billing_details[address][postal_code]": card.get("postal_code") or "",
+        "billing_details[address][state]": card.get("state") or "",
+        "guid": guid, "muid": muid, "sid": sid,
+        "_stripe_version": "2025-03-31.basil",
+        "payment_user_agent": "stripe.js/409dbefc85; stripe-js-v3/409dbefc85; payment-element",
+        "referrer": "https://admin.openai.com",
+        "time_on_page": "25000",
+    }
+    s = _stripe_session(proxy)
+    resp = s.post("https://api.stripe.com/v1/payment_methods", data=form, timeout=30,
+                  headers={"content-type": "application/x-www-form-urlencoded",
+                           "origin": "https://js.stripe.com", "referer": "https://js.stripe.com/"})
+    try:
+        data = resp.json()
+    except ValueError:
+        raise PayError(f"tokenize 非 JSON 响应 HTTP {resp.status_code}: {resp.text[:200]}")
+    if resp.status_code >= 400:
+        raise _stripe_err(data)
+    pm = str(data.get("id") or "")
+    if not pm.startswith("pm_"):
+        raise PayError(f"tokenize 结果异常: {str(data)[:200]}")
+    return pm
+
+
 def stripe_confirm_card(client_secret: str, card: dict[str, str], proxy: Optional[str] = None) -> str:
-    """卡直连 stripe confirm。成功返回 payment_method id (pm_xxx)。
+    """两段式绑卡: tokenize → confirm(只带pm_id不带卡号)。成功返回 payment_method id。
     需要 3DS 时抛 PayError(need_action=True)。"""
-    seti_id = client_secret.split("_secret_")[0]
-    # 设备指纹与归因元数据 —— 按真实浏览器抓包复刻(新支付抓包.har):
-    # 都在 payment_method_data 内部 + 顶层各一份, hcaptcha_token 无法伪造故缺省
     import secrets as _sec
+    seti_id = client_secret.split("_secret_")[0]
     guid = str(uuid.uuid4()) + _sec.token_hex(3)
     muid = str(uuid.uuid4()) + _sec.token_hex(3)
     sid = str(uuid.uuid4()) + _sec.token_hex(3)
     csid = str(uuid.uuid4())
-    attr = {
-        "client_session_id": csid,
-        "elements_session_config_id": str(uuid.uuid4()),
-        "elements_session_id": f"elements_session_{_sec.token_hex(6)}",
-    }
+    # 第一步: tokenize —— 卡号只出现在这个低风险端点
+    pm_id = stripe_tokenize_card(card, guid, muid, sid, proxy=proxy)
+    # 第二步: confirm —— 不带任何卡数据
     form = {
         "_stripe_version": "2025-03-31.basil",
         "use_stripe_sdk": "true",
         "radar_options[had_webmcp_usage]": "false",
         "client_attribution_metadata[client_session_id]": csid,
-        "client_attribution_metadata[elements_session_config_id]": attr["elements_session_config_id"],
-        "client_attribution_metadata[elements_session_id]": attr["elements_session_id"],
-        "client_attribution_metadata[merchant_integration_additional_elements][0]": "payment",
-        "client_attribution_metadata[merchant_integration_additional_elements][1]": "address",
         "client_attribution_metadata[merchant_integration_source]": "elements",
         "client_attribution_metadata[merchant_integration_subtype]": "payment-element",
         "client_attribution_metadata[merchant_integration_version]": "2021",
         "client_attribution_metadata[payment_intent_creation_flow]": "standard",
         "client_attribution_metadata[payment_method_selection_flow]": "merchant_specified",
-        "payment_method_data[client_attribution_metadata][client_session_id]": csid,
-        "payment_method_data[client_attribution_metadata][elements_session_config_id]": attr["elements_session_config_id"],
-        "payment_method_data[client_attribution_metadata][elements_session_id]": attr["elements_session_id"],
-        "payment_method_data[client_attribution_metadata][merchant_integration_additional_elements][0]": "payment",
-        "payment_method_data[client_attribution_metadata][merchant_integration_additional_elements][1]": "address",
-        "payment_method_data[client_attribution_metadata][merchant_integration_source]": "elements",
-        "payment_method_data[client_attribution_metadata][merchant_integration_subtype]": "payment-element",
-        "payment_method_data[client_attribution_metadata][merchant_integration_version]": "2021",
-        "payment_method_data[client_attribution_metadata][payment_intent_creation_flow]": "standard",
-        "payment_method_data[client_attribution_metadata][payment_method_selection_flow]": "merchant_specified",
-        "payment_method_data[guid]": guid,
-        "payment_method_data[muid]": muid,
-        "payment_method_data[sid]": sid,
+        "guid": guid, "muid": muid, "sid": sid,
         "return_url": "https://admin.openai.com/workspace/billing",
-        "payment_method_data[allow_redisplay]": "always",
-        "payment_method_data[billing_details][name]": card.get("name") or "card holder",
-        "payment_method_data[billing_details][address][line1]": card.get("line1") or "",
-        "payment_method_data[billing_details][address][city]": card.get("city") or "",
-        "payment_method_data[billing_details][address][country]": card.get("country") or "US",
-        "payment_method_data[billing_details][address][postal_code]": card.get("postal_code") or "",
-        "payment_method_data[billing_details][address][state]": card.get("state") or "",
-        "payment_method_data[billing_details][phone]": card.get("phone") or "",
-        "payment_method_data[type]": "card",
-        "payment_method_data[card][number]": card["number"].replace(" ", ""),
-        "payment_method_data[card][cvc]": card["cvc"],
-        "payment_method_data[card][exp_year]": str(card["exp_year"])[-2:],
-        "payment_method_data[card][exp_month]": str(card["exp_month"]).zfill(2),
-        "payment_method_data[pasted_fields]": "number",
-        "payment_method_data[payment_user_agent]": "stripe.js/409dbefc85; stripe-js-v3/409dbefc85; payment-element",
-        "payment_method_data[referrer]": "https://admin.openai.com",
-        "payment_method_data[time_on_page]": str(15000 + int(_sec.token_hex(2), 16) % 25000),
+        "payment_method": pm_id,
         "key": STRIPE_PK,
         "client_secret": client_secret,
         "expected_payment_method_type": "card",
     }
-    s = requests.Session()
-    s.trust_env = False
-    proxies = {"http": proxy, "https": proxy} if proxy else None
+    s = _stripe_session(proxy)
     resp = s.post(STRIPE_CONFIRM.format(sid=seti_id), data=form, timeout=30,
                   headers={"content-type": "application/x-www-form-urlencoded",
-                           "origin": "https://js.stripe.com", "referer": "https://js.stripe.com/"},
-                  proxies=proxies)
+                           "origin": "https://js.stripe.com", "referer": "https://js.stripe.com/"})
     try:
         data = resp.json()
     except ValueError:
         raise PayError(f"stripe confirm 非 JSON 响应 HTTP {resp.status_code}: {resp.text[:200]}")
     if resp.status_code >= 400:
-        err = data.get("error") or {}
-        detail = err.get("message") or str(data)[:200]
-        # 暴露 decline_code/type —— generic_decline(卡组织拒) 与 radar 拦截的处置完全不同
-        extras = []
-        if err.get("decline_code"):
-            extras.append(f"decline_code={err['decline_code']}")
-        if err.get("type"):
-            extras.append(f"type={err['type']}")
-        if extras:
-            detail = f"{detail} ({', '.join(extras)})"
-        raise PayError(f"stripe 拒绝: {detail}")
+        raise _stripe_err(data)
     status = data.get("status")
     if status == "succeeded":
         pm = data.get("payment_method")
         if isinstance(pm, dict):
             pm = pm.get("id")
         if not pm:
-            raise PayError("confirm succeeded 但无 payment_method id")
+            pm = pm_id  # confirm 不返 pm 时用 tokenize 的 id
         return str(pm)
     if status == "requires_action":
         raise PayError("该卡触发 3DS 验证, 需要人工介入(半自动)", need_action=True)
     raise PayError(f"confirm 状态异常: {status} {str(data)[:200]}")
+
 
 
 def finalize_card(api: Any, account_id: str, pm_id: str, setup_intent_id: str) -> str:
