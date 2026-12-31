@@ -192,8 +192,17 @@ def _normalize_pickup_url(url: str) -> str:
         from urllib.parse import quote
         host, email, key = m.groups()
         if "@" in email:
-            return f"{host}/openapi/mail/{quote(email, safe='')}/{key}/latest"
+            return f"{host}/openapi/mail/{quote(email, safe='')}/{key}/messages"
     return url
+
+
+def _iso_epoch(s: str) -> float:
+    """ISO 时间戳 → epoch, 解析失败返回 0。"""
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat((s or "").strip().replace("Z", "+00:00")).timestamp()
+    except Exception:  # noqa: BLE001
+        return 0.0
 
 
 def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: float = 4.0,
@@ -205,6 +214,10 @@ def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: fl
     - 兜底正则扫全文（veilimage 老式）"""
     log = log or (lambda _m: None)
     pickup_url = _normalize_pickup_url(pickup_url)
+    # openapi /latest 只给最新一封 —— 最新一封常是"登录通知"而非验证码,
+    # OTP 压在下面永远看不见。换 /messages 列表端点全量扫
+    if "/openapi/mail/" in pickup_url and pickup_url.rstrip("/").endswith("/latest"):
+        pickup_url = pickup_url.rstrip("/")[:-len("/latest")] + "/messages"
     is_mailbox_api = "/api/v1/mailboxes/" in pickup_url
     deadline = time.time() + timeout
     since_ts = time.time() - 10
@@ -261,6 +274,36 @@ def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: fl
                                 continue  # 陈旧码 —— 拒收
                             log(f"pickup_url(mailbox-api) 接码成功: {code}")
                             return code
+                        time.sleep(interval)
+                        continue
+                    msgs = j.get("messages")
+                    if isinstance(msgs, list):
+                        # 1381288 openapi /messages: 全量扫描, 认挑战后到达的验证类邮件
+                        best = (0.0, "")
+                        for mi in msgs:
+                            if not isinstance(mi, dict):
+                                continue
+                            subj = str(mi.get("subject") or "")
+                            sender = str(mi.get("sender") or "")
+                            code = str(mi.get("code") or "").strip()
+                            if not _CODE_RE.fullmatch(code):
+                                # 正文兜底只限验证类邮件, 防"登录通知"等无关邮件误命中
+                                if re.search(r"(?i)login code|verification|otp", subj) or "otp@" in sender:
+                                    body = " ".join(str(mi.get(k) or "") for k in ("preview", "bodyText", "text"))
+                                    found = _CODE_RE.findall(body)
+                                    code = found[0] if found else ""
+                                else:
+                                    code = ""
+                            if not code:
+                                continue
+                            epoch = _iso_epoch(str(mi.get("receivedAt") or ""))
+                            if not epoch or epoch < t0 - 40:
+                                continue  # 无时间戳不敢用 / 挑战前的陈旧码
+                            if epoch > best[0]:
+                                best = (epoch, code)
+                        if best[1]:
+                            log(f"pickup_url(openapi) 接码成功: {best[1]}")
+                            return best[1]
                         time.sleep(interval)
                         continue
                     msg = j.get("message")
