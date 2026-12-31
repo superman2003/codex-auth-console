@@ -308,6 +308,8 @@ class CodexAuthClient:
         self.did = ""
         self.auth_session: dict[str, Any] = {}
         self.mfa_factor_id: str = ""
+        self.mfa_factors: list[dict[str, Any]] = []
+        self._mfa_candidates: list[str] = []
         self.workspaces: list[dict[str, Any]] = []
         self._last_page_type = ""
         self.code: str = ""
@@ -394,7 +396,24 @@ class CodexAuthClient:
         self._save_session(data)
         payload = (data.get("page") or {}).get("payload") or {}
         factors = payload.get("factors") or []
-        self.mfa_factor_id = payload.get("factor_id") or (factors[0]["id"] if factors else "")
+        # 多因子账号: 同一个号可能挂多个TOTP(换绑/重绑历史遗留), 密钥只对应其一
+        # 候选 = 默认因子 + 所有totp型因子, login里逐个尝试直到正确
+        def _ftype(f: dict) -> str:
+            return str(f.get("type") or f.get("factor_type") or "").lower()
+        default_id = payload.get("factor_id") or ""
+        cands: list[str] = []
+        if default_id:
+            cands.append(default_id)
+        for f in factors:
+            fid = str(f.get("id") or "")
+            if fid and fid not in cands and ("totp" in _ftype(f) or "authenticator" in _ftype(f)):
+                cands.append(fid)
+        if not cands and factors:
+            cands = [str(factors[0].get("id") or "")]
+        self._mfa_candidates = cands
+        self.mfa_factor_id = cands[0] if cands else ""
+        if factors:
+            self.log(f"      mfa factors={[(_ftype(f) or '?') for f in factors]} 候选{len(cands)}个")
         self.log(f"[3/7] password/verify -> {resp.status_code} page={data.get('page', {}).get('type')}")
         return data
 
@@ -569,8 +588,24 @@ class CodexAuthClient:
         data = self.submit_password(password)
         data = self._handle_email_otp_page(data, email_code_provider)
         if self.mfa_factor_id:
-            self.issue_mfa_challenge()
-            data = self.verify_mfa(totp_code_provider())
+            # 多TOTP因子账号: 逐个候选尝试, Incorrect code 换下一个
+            cands = self._mfa_candidates or [self.mfa_factor_id]
+            last_err: Optional[Exception] = None
+            for i, fid in enumerate(cands):
+                self.mfa_factor_id = fid
+                try:
+                    self.issue_mfa_challenge()
+                    data = self.verify_mfa(totp_code_provider())
+                    last_err = None
+                    break
+                except AuthError as exc:
+                    last_err = exc
+                    if "Incorrect code" in str(exc) and i + 1 < len(cands):
+                        self.log(f"      factor {fid[:8]}.. 码不对, 试下一个候选因子")
+                        continue
+                    raise
+            if last_err is not None:
+                raise last_err
             data = self._handle_email_otp_page(data, email_code_provider)
         self.select_workspace(workspace_id, prefer_kind)
         return self.exchange_code()
