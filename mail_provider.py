@@ -275,9 +275,10 @@ def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: fl
                         if _CODE_RE.fullmatch(code):
                             accept = False
                             if ts:
-                                # 有时间戳以时效为准: 挑战后到达即收, 不受基线约束(极速到达也认)
+                                # 时效+基线双保险: 通道方时钟可能有偏(实测出现过未来时间戳),
+                                # 首轮就在的码即使时间戳"新鲜"也不可尽信
                                 epoch = _iso_epoch(ts)
-                                accept = bool(epoch) and epoch >= t0 - 40
+                                accept = bool(epoch) and epoch >= t0 - 40 and code != baseline_api
                             else:
                                 accept = code != baseline_api
                             if accept:
