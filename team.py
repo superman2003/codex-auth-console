@@ -685,7 +685,7 @@ class TeamScheduler:
     def _tick_with(self, cfg: dict[str, Any], api: TeamAPI) -> None:
         cfg_id = cfg["id"]
         now = int(time.time())
-        ttl = int(cfg.get("seat_ttl_seconds") or 86400)
+        ttl = int(cfg.get("seat_ttl_seconds") or 259200)
         seats = db.team_list_seats(cfg_id)
         try:
             users = api.all_users()
