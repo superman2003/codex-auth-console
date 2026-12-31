@@ -259,21 +259,30 @@ def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: fl
                     j = None
                 if isinstance(j, dict):
                     if is_mailbox_api:
-                        # ima5/52dfd api/v1/mailboxes/.../code 格式:
-                        # {"code":"no_code"|6位码,"success":bool,...} —— 无时间戳,
-                        # 只能靠基线排除: 等待开始时就躺着的码是上次挑战的陈旧码, 拒收
-                        code = str(j.get("code") or "").strip()
+                        # api/v1/mailboxes/.../code 两种形态:
+                        #  ima5/52dfd: {"code":"no_code"|6位码} 顶层, 无时间戳 → 基线排除
+                        #  receler:    {"data":{"code","received_at"}} 嵌套, 有时间戳 → 时效优先
+                        d = j.get("data")
+                        if not isinstance(d, dict):
+                            d = j
+                        code = str(d.get("code") or "").strip()
+                        ts = str(d.get("received_at") or d.get("receivedAt") or "")
                         if baseline_api is None:
                             baseline_api = code if _CODE_RE.fullmatch(code) else ""
                             if baseline_api:
                                 log(f"mailbox-api 基线陈旧码 {baseline_api}, 等待新码")
                             first_poll = False
                         if _CODE_RE.fullmatch(code):
-                            if code == baseline_api:
-                                time.sleep(interval)
-                                continue  # 陈旧码 —— 拒收
-                            log(f"pickup_url(mailbox-api) 接码成功: {code}")
-                            return code
+                            accept = False
+                            if ts:
+                                # 有时间戳以时效为准: 挑战后到达即收, 不受基线约束(极速到达也认)
+                                epoch = _iso_epoch(ts)
+                                accept = bool(epoch) and epoch >= t0 - 40
+                            else:
+                                accept = code != baseline_api
+                            if accept:
+                                log(f"pickup_url(mailbox-api) 接码成功: {code}")
+                                return code
                         time.sleep(interval)
                         continue
                     msgs = j.get("messages")
