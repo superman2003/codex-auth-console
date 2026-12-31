@@ -1828,7 +1828,7 @@ def _poolwatch_cycle() -> dict:
     - 首次瞬时失败后自动给账号开 rotate_sid —— 每次重试换新出口 IP，不重蹈覆辙
     - 授权成功但推回失败 → 下轮只补推不重新授权（token 链是新的，别浪费）
     - 全部状态持久化到 db，控制台重启不丢进度、不丢熔断、不丢冷却
-    - 不碰本地 RT；推回后 2h 冷却
+    - 不碰本地 RT；推回后 20m 冷却
     """
     import sub2api
     summary: dict[str, Any] = {"at": int(time.time()), "seen": 0, "pushed": 0,
@@ -1859,7 +1859,7 @@ def _poolwatch_cycle() -> dict:
             if acc and acc.get("access_token"):
                 try:
                     if _pw_try_push(acc, summary):
-                        # 全绿：清失败计数，进 2h 冷却
+                        # 全绿：清失败计数，进 20m 冷却
                         ent.clear()
                         ent["cool"] = now
                     else:
@@ -1933,7 +1933,7 @@ def _poolwatch_cycle() -> dict:
             ent.pop("push", None)
             ent.pop("push_n", None)
 
-        if now - int(ent.get("cool") or 0) < 7200:
+        if now - int(ent.get("cool") or 0) < 1200:
             summary["skipped"] += 1
             continue
         if int(ent.get("hard") or 0) >= 2 and now - int(ent.get("hard_ts") or 0) < 86400:

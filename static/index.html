@@ -1024,8 +1024,11 @@ async function loadJobs() {
 window.viewJob = async (id) => {
   currentLogJob = id; $("#log-title").textContent = `实时日志 · 任务 #${id}`;
   const j = await api(`/api/jobs/${id}`);
-  $("#log-view").textContent = (j.logs || []).join("\n") || "(暂无日志)";
-  $("#log-view").scrollTop = $("#log-view").scrollHeight;
+  const lv = $("#log-view");
+  lv.textContent = (j.logs || []).join("\n") || "(暂无日志)";
+  lv.scrollTop = lv.scrollHeight;
+  // 日志区在表格下方屏幕外 —— 不滚过去用户以为没反应
+  lv.closest(".blk").scrollIntoView({ behavior: "smooth", block: "start" });
 };
 function startJobsPoll() {
   stopJobsPoll();
