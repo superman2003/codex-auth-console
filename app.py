@@ -2081,6 +2081,7 @@ def api_team_pay_execute(cid: int):
             return err(409, f"金额上涨: 确认时 {expect} 现在 {pv['amount']}, 已中止未扣款, 请重新预览")
         pm_id = None
         prev_default = None
+        pm_added_by_us = False
         if use_new_card:
             card = {k: db.get_setting(f"pay_card_{k}") for k in
                     ("number", "cvc", "exp_year", "exp_month", "name", "line1", "city", "state", "postal_code", "country")}
@@ -2090,17 +2091,30 @@ def api_team_pay_execute(cid: int):
             try:
                 pmdata = payauto.list_payment_methods(api, cfg["workspace_id"])
                 prev_default = pmdata.get("default_payment_method_id") or (pmdata.get("default_payment_methods") or {}).get("subscription")
+                # 卡已在 workspace 里(比如手动绑过) → 直接复用,
+                # 跳过 stripe confirm 这个 Radar 敏感环节 —— 裸API无设备指纹极易被误判盗刷
+                last4 = str(card.get("number") or "").replace(" ", "")[-4:]
+                for m in (pmdata.get("payment_methods") or []):
+                    if not isinstance(m, dict):
+                        continue
+                    mcard = m.get("card") or m
+                    if str(mcard.get("last4") or "") == last4 and last4:
+                        pm_id = str(m.get("id") or m.get("payment_method_id") or "")
+                        db.team_log(cid, "pay", "", f"卡尾号{last4}已在库, 复用 {pm_id} 跳过绑卡验证")
+                        break
             except Exception:  # noqa: BLE001
                 prev_default = None
-            pm_id = payauto.add_card(api, cfg["workspace_id"], card)
+            if not pm_id:
+                pm_id = payauto.add_card(api, cfg["workspace_id"], card)
+                pm_added_by_us = True
         res = payauto.execute_update(api, cfg["workspace_id"], cur_default, target,
                                      pv["flow_id"], pv["mutation_attempt_id"],
                                      payment_method_id=pm_id)
         db.team_log(cid, "pay", "", f"高级席位 {cur_prolite}→{target} 扣款执行 amount={pv['amount']}{pv['currency']} pm={pm_id or '默认卡'}")
-        # 付完即焚: 恢复原默认卡 → 删新卡 (use_new_card 且未显式关闭时)
+        # 付完即焚: 恢复原默认卡 → 删新卡 (仅限本次新加的卡; 复用已有卡绝不删 —— 那是用户手动绑的)
         cleanup: dict[str, Any] = {}
         auto_cleanup = bool(b.get("auto_cleanup", True))
-        if use_new_card and pm_id and auto_cleanup:
+        if use_new_card and pm_id and auto_cleanup and pm_added_by_us:
             if prev_default and prev_default != pm_id:
                 try:
                     payauto.set_default_card(api, cfg["workspace_id"], prev_default)

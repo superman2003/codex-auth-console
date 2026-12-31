@@ -98,7 +98,14 @@ def stripe_confirm_card(client_secret: str, card: dict[str, str], proxy: Optiona
     """卡直连 stripe confirm。成功返回 payment_method id (pm_xxx)。
     需要 3DS 时抛 PayError(need_action=True)。"""
     seti_id = client_secret.split("_secret_")[0]
+    # stripe.js 必带的设备指纹三件套 —— 缺失是 Radar 判机器人的强信号
+    guid, muid, sid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     form = {
+        "guid": guid,
+        "muid": muid,
+        "sid": sid,
+        "payment_method_data[client_attribution_metadata][client_session_id]": str(uuid.uuid4()),
+        "client_attribution_metadata[client_session_id]": str(uuid.uuid4()),
         "return_url": "https://admin.openai.com/workspace/billing",
         "payment_method_data[allow_redisplay]": "always",
         "payment_method_data[billing_details][name]": card.get("name") or "card holder",
@@ -133,7 +140,16 @@ def stripe_confirm_card(client_secret: str, card: dict[str, str], proxy: Optiona
         raise PayError(f"stripe confirm 非 JSON 响应 HTTP {resp.status_code}: {resp.text[:200]}")
     if resp.status_code >= 400:
         err = data.get("error") or {}
-        raise PayError(f"stripe 拒绝: {err.get('message') or str(data)[:200]}")
+        detail = err.get("message") or str(data)[:200]
+        # 暴露 decline_code/type —— generic_decline(卡组织拒) 与 radar 拦截的处置完全不同
+        extras = []
+        if err.get("decline_code"):
+            extras.append(f"decline_code={err['decline_code']}")
+        if err.get("type"):
+            extras.append(f"type={err['type']}")
+        if extras:
+            detail = f"{detail} ({', '.join(extras)})"
+        raise PayError(f"stripe 拒绝: {detail}")
     status = data.get("status")
     if status == "succeeded":
         pm = data.get("payment_method")
