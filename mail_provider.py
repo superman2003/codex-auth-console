@@ -181,15 +181,35 @@ def _vipmail_codes(html: str) -> tuple[list[tuple[float, str]], set]:
     return cands, allc
 
 
+_MAILPAGE_RE = re.compile(r"^(https?://[^/]+)/mail/([^/\s]+)/([A-Za-z0-9_\-]+)/?$")
+
+
+def _normalize_pickup_url(url: str) -> str:
+    """1381288 的 /mail/{email}/{key} 是给人看的 SPA 页面（HTML+JS壳，没有码），
+    真正的 JSON API 是 /openapi/mail/{email}/{key}/latest，key 通用。自动转换。"""
+    m = _MAILPAGE_RE.match(url.strip())
+    if m:
+        from urllib.parse import quote
+        host, email, key = m.groups()
+        if "@" in email:
+            return f"{host}/openapi/mail/{quote(email, safe='')}/{key}/latest"
+    return url
+
+
 def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: float = 4.0,
                         log: Optional[Callable[[str], None]] = None) -> str:
-    """直连取码 API（veilimage / 1381288 openapi 类）：
-    - 优先 message.code 字段（1381288 格式）且按 receivedAt 过滤旧邮件
+    """直连取码 API（veilimage / 1381288 openapi / ima5 mailboxes 类）：
+    - 1381288 /mail/ 人类页面自动转 openapi JSON 端点
+    - ima5 api/v1/mailboxes 格式: 基线排除陈旧码（等待开始时已存在的码一律拒收）
+    - 1381288 openapi: message.code + receivedAt 时间过滤 + 基线双保险
     - 兜底正则扫全文（veilimage 老式）"""
     log = log or (lambda _m: None)
+    pickup_url = _normalize_pickup_url(pickup_url)
+    is_mailbox_api = "/api/v1/mailboxes/" in pickup_url
     deadline = time.time() + timeout
     since_ts = time.time() - 10
     baseline_codes = None
+    baseline_api = None  # 首轮 poll 到的码: 等待开始时就存在的 = 陈旧码
     first_poll = True
     t0 = time.time()
     while time.time() < deadline:
@@ -225,14 +245,38 @@ def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: fl
                 except ValueError:
                     j = None
                 if isinstance(j, dict):
+                    if is_mailbox_api:
+                        # ima5/52dfd api/v1/mailboxes/.../code 格式:
+                        # {"code":"no_code"|6位码,"success":bool,...} —— 无时间戳,
+                        # 只能靠基线排除: 等待开始时就躺着的码是上次挑战的陈旧码, 拒收
+                        code = str(j.get("code") or "").strip()
+                        if baseline_api is None:
+                            baseline_api = code if _CODE_RE.fullmatch(code) else ""
+                            if baseline_api:
+                                log(f"mailbox-api 基线陈旧码 {baseline_api}, 等待新码")
+                            first_poll = False
+                        if _CODE_RE.fullmatch(code):
+                            if code == baseline_api:
+                                time.sleep(interval)
+                                continue  # 陈旧码 —— 拒收
+                            log(f"pickup_url(mailbox-api) 接码成功: {code}")
+                            return code
+                        time.sleep(interval)
+                        continue
                     msg = j.get("message")
                     if isinstance(msg, dict):
                         # 1381288 openapi/mail 格式
+                        # 基线必须先于时效过滤捕获: 首轮躺着的码=陈旧, 与时效无关
+                        code = str(msg.get("code") or "").strip()
+                        if baseline_api is None:
+                            baseline_api = code if _CODE_RE.fullmatch(code) else ""
                         if not _mail_ts_fresh(str(msg.get("receivedAt") or ""), since_ts):
                             time.sleep(interval)
                             continue
-                        code = str(msg.get("code") or "").strip()
                         if _CODE_RE.fullmatch(code):
+                            if code == baseline_api:
+                                time.sleep(interval)
+                                continue  # 首轮就在的码 —— 陈旧拒收
                             log(f"pickup_url 接码成功: {code}")
                             return code
                         body = " ".join(str(msg.get(k) or "") for k in ("subject", "preview", "text", "body"))
