@@ -24,8 +24,20 @@ from manager import totp_now
 from proxy_chain import ProxyLease, resolve_account_spec
 
 _executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix="pipeline")
-_running: set[str] = set()
+_running: dict[str, float] = {}  # key -> 入队ts; 超过TTL视为线程僵死, 允许重触发
 _lock = threading.Lock()
+_RUNNING_TTL = 900.0  # pipeline 正常全程几分钟, 15分钟还没结束=网络僵死
+
+
+def _lock_fresh(key: str) -> bool:
+    """锁是否新鲜(真在跑)。陈旧锁自动收割。"""
+    ts = _running.get(key)
+    if ts is None:
+        return False
+    if time.time() - ts > _RUNNING_TTL:
+        _running.pop(key, None)
+        return False
+    return True
 
 LogFn = Callable[[str], None]
 
@@ -180,9 +192,9 @@ def trigger(cfg: dict[str, Any], email: str) -> bool:
     """后台异步触发 pipeline（按 email 去重）。返回是否成功入队。"""
     key = f"{cfg['id']}:{email.strip().lower()}"
     with _lock:
-        if key in _running:
+        if _lock_fresh(key):
             return False
-        _running.add(key)
+        _running[key] = time.time()
 
     def work() -> None:
         try:
@@ -196,7 +208,7 @@ def trigger(cfg: dict[str, Any], email: str) -> bool:
             db.team_log(int(cfg["id"]), "pipeline_failed", email, f"异常: {exc} {tb}"[:300])
         finally:
             with _lock:
-                _running.discard(key)
+                _running.pop(key, None)
 
     _executor.submit(work)
     return True
@@ -204,4 +216,4 @@ def trigger(cfg: dict[str, Any], email: str) -> bool:
 
 def is_running(cfg_id: int, email: str) -> bool:
     with _lock:
-        return f"{cfg_id}:{email.strip().lower()}" in _running
+        return _lock_fresh(f"{cfg_id}:{email.strip().lower()}")
