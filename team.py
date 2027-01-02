@@ -839,6 +839,8 @@ class TeamScheduler:
                 continue
             db.team_update_seat(seat["id"], status="kicked", kicked_at=now, note=msg)
             db.team_log(cfg_id, action, email, msg)
+            if purge_pool_zombie(email):
+                db.team_log(cfg_id, "pool_purge", email, "下车号号池条目已删除")
             active_n = max(0, active_n - 1)
 
         # 3.5) pipeline 瞬时故障自动重试（sentinel断流/SSL/超时类）：退避 2m→4m→8m→16m→30m，最多 5 次
@@ -926,6 +928,32 @@ def currency_minor_unit(currency: str) -> int:
 
 
 
+
+def _email_in_any_team(email: str) -> bool:
+    """该邮箱是否在任何配置的团里仍有席位（kicked/canceled/failed 视为已下车）。"""
+    email = (email or "").strip().lower()
+    try:
+        for cfg in db.team_list_configs():
+            for s in db.team_list_seats(int(cfg["id"])):
+                if (s.get("email") or "").strip().lower() == email                         and (s.get("status") or "") not in ("kicked", "canceled", "failed"):
+                    return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def purge_pool_zombie(email: str) -> bool:
+    """下车号的号池僵尸清理：不在任何团才删池内条目, best-effort 静默。
+    不删的话重授权会以个人空间 free token 复活它, 污染号池。"""
+    try:
+        if _email_in_any_team(email):
+            return False
+        import sub2api
+        return bool(sub2api.delete_account(email))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def kick_all_premium(cfg: dict[str, Any]) -> dict[str, Any]:
     """一键踢出 workspace 内全部高级席位(prolite)普通成员。owner/standard 席位不动。
     返回 {kicked: [...], failed: [{id,error}], skipped_owner: n}。"""
@@ -963,10 +991,13 @@ def kick_all_premium(cfg: dict[str, Any]) -> dict[str, Any]:
         close_api(api)
     # 本地台账同步：该配置所有 invited/active 席位标记 kicked
     now = int(time.time())
+    purged = 0
     for s in db.team_list_seats(int(cfg["id"])):
         if s["status"] in ("invited", "active"):
             db.team_update_seat(s["id"], status="kicked", kicked_at=now, note="批量踢高级席位")
-    return {"kicked": kicked, "failed": failed, "total_targets": len(targets)}
+            if purge_pool_zombie(s["email"]):
+                purged += 1
+    return {"kicked": kicked, "failed": failed, "total_targets": len(targets), "pool_purged": purged}
 
 
 def _is_transient_invite_error(msg: str) -> bool:
@@ -1249,6 +1280,7 @@ def team_remove_now(cfg: dict[str, Any], emails: list[str]) -> list[dict[str, An
         seat = db.team_find_seat(cfg["id"], e)
         if seat and result["action"] in ("kicked", "invite_canceled"):
             db.team_update_seat(seat["id"], status="kicked", kicked_at=now, note=result["action"])
+            purge_pool_zombie(e)
         db.team_log(cfg["id"], result["action"], e, result.get("error", ""))
         out.append(result)
     return out

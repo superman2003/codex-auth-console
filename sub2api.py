@@ -175,6 +175,21 @@ def find_account_id(email: str, timeout: float = 15.0) -> Optional[int]:
     return None
 
 
+def delete_account(email: str, timeout: float = 15.0) -> bool:
+    """按邮箱删除 sub2api 账号（踢出席位后的僵尸清理）。未配置/找不到/失败返回 False。"""
+    if not configured():
+        return False
+    try:
+        aid = find_account_id(email, timeout=timeout)
+        if not aid:
+            return False
+        resp = _session().delete(f"{_base()}/api/v1/admin/accounts/{int(aid)}",
+                                 headers=_headers(), timeout=timeout)
+        return resp.status_code == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def set_schedulable(account_id: int, timeout: float = 15.0) -> bool:
     """POST /accounts/:id/schedulable 显式开调度。scope key 也放行此端点。"""
     try:

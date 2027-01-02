@@ -1861,18 +1861,27 @@ def _poolwatch_cycle() -> dict:
         if job.get("status") == "success":
             acc = db.get_account(aid)
             if acc and acc.get("access_token"):
-                try:
-                    if _pw_try_push(acc, summary):
-                        # 全绿：清失败计数，进 1m 冷却
-                        ent.clear()
-                        ent["cool"] = now
-                    else:
-                        ent["push"] = 1  # 推回没生效，下轮补推
+                if not _email_in_team(acc["email"]):
+                    # 在飞期间被踢下车：授权拿到的是个人空间 free token,
+                    # 推回=造僵尸 → 结果作废, 顺手删池内条目, 不留重试状态
+                    try:
+                        if sub2api.delete_account(acc["email"]):
+                            summary["zombie"] = summary.get("zombie", 0) + 1
+                    except Exception:  # noqa: BLE001
+                        pass
+                else:
+                    try:
+                        if _pw_try_push(acc, summary):
+                            # 全绿：清失败计数，进 1m 冷却
+                            ent.clear()
+                            ent["cool"] = now
+                        else:
+                            ent["push"] = 1  # 推回没生效，下轮补推
+                            ent["push_n"] = 0
+                    except Exception as exc:  # noqa: BLE001
+                        ent["push"] = 1
                         ent["push_n"] = 0
-                except Exception as exc:  # noqa: BLE001
-                    ent["push"] = 1
-                    ent["push_n"] = 0
-                    summary["errors"].append(f"{acc['email']} 推回失败(将补推): {str(exc)[:120]}")
+                        summary["errors"].append(f"{acc['email']} 推回失败(将补推): {str(exc)[:120]}")
         else:
             msg = str(job.get("message") or job.get("error") or "")
             if "403" in msg:
@@ -1921,6 +1930,12 @@ def _poolwatch_cycle() -> dict:
         if not _email_in_team(email):
             summary["skipped"] += 1
             summary["offteam"] = summary.get("offteam", 0) + 1
+            # 下车号还在池里报错 = 僵尸条目, 顺手删除不占位
+            try:
+                if sub2api.delete_account(email):
+                    summary["zombie"] = summary.get("zombie", 0) + 1
+            except Exception:  # noqa: BLE001
+                pass
             continue
         aid = acc["id"]
         ent = st.setdefault(aid, {})
