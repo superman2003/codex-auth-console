@@ -1775,6 +1775,10 @@ _PW_TRANSIENT_KEYS = (
     "10053", "10054", "10060", "10061", "502", "503", "504", "proxy", "tunnel",
     "network", "unreachable", "max retries", "broken pipe", "refused", "chunked",
     "remote end closed", "bad gateway", "temporarily",
+    # HTTP 403 在 auth 链路各步几乎都是 CF/边缘按出口IP拦的, 与账号死活无关
+    # (真正的死号是 account_deactivated 等明确语义) —— 按瞬时故障换出口重试,
+    # 连错6次仍会折算硬失败, 不会无限烧
+    "403",
 )
 
 
