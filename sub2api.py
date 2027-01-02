@@ -298,6 +298,20 @@ def _group_ids_for_email(email: str) -> list[int]:
     return gids
 
 
+def _mother_for_email(email: str) -> str:
+    """找该邮箱所在席位配置的母号邮箱(配置名首段, 形如 'xxx@icloud.com 2027/1/1 ..')。"""
+    email = (email or "").strip().lower()
+    for cfg in db.team_list_configs():
+        try:
+            if db.team_find_seat(int(cfg["id"]), email):
+                head = (cfg.get("name") or "").strip().split()
+                if head and "@" in head[0]:
+                    return head[0].lower()
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
 def _parse_proxy_url(url: str) -> dict[str, Any]:
     """socks5://user:pass@host:port → 拆成 sub2api 代理对象字段。"""
     from urllib.parse import urlsplit, unquote
@@ -437,7 +451,9 @@ def push_account(email: str, reason: str = "") -> Optional[dict[str, Any]]:
                 if db.team_find_seat(int(cfg["id"]), email):
                     db.team_log(int(cfg["id"]), "proxy_bind_fail", email, str(e)[:120])
                     break
-    res = import_sessions([_export_for_account(acc)], gids, proxy_id=pid or None, name=email)
+    _mn = _mother_for_email(email)
+    _disp = ("%s|%s" % (email, _mn)) if _mn and _mn != email else email
+    res = import_sessions([_export_for_account(acc)], gids, proxy_id=pid or None, name=_disp)
     # 双保险：导入后显式恢复调度开关 —— sub2api 的 error 翻转/某些更新路径会连坐
     # schedulable=false 且不回弹。import 响应 items 自带 account_id,
     # 直接 POST /schedulable —— scope key 无 accounts 读权限也能走通

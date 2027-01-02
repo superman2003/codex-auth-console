@@ -1875,7 +1875,17 @@ def _poolwatch_cycle() -> dict:
                     summary["errors"].append(f"{acc['email']} 推回失败(将补推): {str(exc)[:120]}")
         else:
             msg = str(job.get("message") or job.get("error") or "")
-            if _pw_is_transient(msg):
+            if "403" in msg:
+                # 403 = CF/边缘按出口IP拦截, 与账号死活无关 ——
+                # 不进退避不烧熔断, 开 rotate_sid 换出口, 下轮直接重试
+                ent.pop("next_retry", None)
+                try:
+                    acc = db.get_account(aid)
+                    if acc and not acc.get("rotate_sid"):
+                        db.update_account(aid, rotate_sid=1)
+                except Exception:  # noqa: BLE001
+                    pass
+            elif _pw_is_transient(msg):
                 ent["tran"] = int(ent.get("tran") or 0) + 1
                 if ent["tran"] >= 6:
                     # 连续 6 次瞬时失败 ≈ 这号/这条链路真有问题，折算 1 次硬失败
