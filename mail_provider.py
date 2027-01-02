@@ -258,9 +258,10 @@ def wait_for_pickup_url(pickup_url: str, *, timeout: float = 150.0, interval: fl
                 except ValueError:
                     j = None
                 if isinstance(j, dict):
-                    if is_mailbox_api:
-                        # api/v1/mailboxes/.../code 两种形态:
+                    if is_mailbox_api or (isinstance(j.get("code"), str) and ("success" in j or "login_url" in j)):
+                        # 顶层code+success形态(ima5/nexlei等) + receler嵌套形态:
                         #  ima5/52dfd: {"code":"no_code"|6位码} 顶层, 无时间戳 → 基线排除
+                        #  nexlei:     {"success":bool,"code":""|6位码,"login_url":...} 同形 → 基线排除
                         #  receler:    {"data":{"code","received_at"}} 嵌套, 有时间戳 → 时效优先
                         d = j.get("data")
                         if not isinstance(d, dict):
