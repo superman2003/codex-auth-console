@@ -1848,6 +1848,52 @@ def _poolwatch_cycle() -> dict:
     st = _pw_load()
     dirty = False
 
+    # ── 阶段0：pipeline 推池失败的自动补推队列 ─────────────────────
+    # pipeline 末步推池失败(429/超时/断流)会挂进 push_pending_v1,
+    # 这里每分钟扫一遍退避重试, 20次还不行才放弃留痕 —— 不再需要手动对账补推
+    try:
+        pend = json.loads(db.get_setting("push_pending_v1", "{}") or "{}")
+    except Exception:  # noqa: BLE001
+        pend = {}
+    if pend:
+        dirty_p = False
+        for em, ent in list(pend.items()):
+            if now < int(ent.get("next") or 0):
+                continue
+            n = int(ent.get("n") or 0)
+            cid = int(ent.get("cfg") or 0)
+            if n >= 20:
+                pend.pop(em, None)
+                dirty_p = True
+                if cid:
+                    db.team_log(cid, "push_giveup", em, "自动补推20次仍失败, 放弃: " + str(ent.get("err") or "")[:120])
+                continue
+            if not _email_in_team(em):
+                # 席位已下车 —— 不补了, 僵尸清理由踢人链路负责
+                pend.pop(em, None)
+                dirty_p = True
+                continue
+            try:
+                r = sub2api.push_account(em, reason="自动补推")
+                if r and (r.get("created") or r.get("updated")):
+                    pend.pop(em, None)
+                    dirty_p = True
+                    summary["repush"] = summary.get("repush", 0) + 1
+                    if cid:
+                        db.team_log(cid, "auto_repush", em, "推池失败自动补推成功")
+                    time.sleep(2)  # 温和串行, 防自造429
+                    continue
+                raise RuntimeError("push_account 未生效(无分组或无token)")
+            except Exception as exc:  # noqa: BLE001
+                ent["n"] = n + 1
+                ent["next"] = now + min(60 * (n + 1), 600)
+                ent["err"] = str(exc)[:150]
+                dirty_p = True
+                summary["repush_wait"] = summary.get("repush_wait", 0) + 1
+                time.sleep(1)
+        if dirty_p:
+            db.set_setting("push_pending_v1", json.dumps(pend, separators=(",", ":")))
+
     # ── 阶段1：收尾在飞任务 ─────────────────────────────────────────
     for aid, ent in list(st.items()):
         jid = ent.get("job")

@@ -42,6 +42,26 @@ def _update_seat(cfg_id: int, email: str, status: str, msg: str = "") -> None:
         db.team_update_seat(seat["id"], pipeline_status=status, pipeline_msg=msg[:300])
 
 
+PUSH_PENDING_KEY = "push_pending_v1"
+
+
+def mark_push_pending(email: str, cfg_id: int, err: object = "") -> None:
+    """pipeline 末步推池失败 → 挂进持久化补推队列。
+    看门狗每分钟扫: 退避重试(1m递增封顶10m)最多20次, 席位下车自动弃疗。"""
+    try:
+        import json as _json
+        raw = _json.loads(db.get_setting(PUSH_PENDING_KEY, "{}") or "{}")
+        email = (email or "").strip().lower()
+        ent = raw.get(email) or {}
+        if "t0" not in ent:
+            ent["t0"] = int(time.time())
+        ent.update({"cfg": int(cfg_id), "err": str(err)[:150], "next": 0, "n": int(ent.get("n") or 0)})
+        raw[email] = ent
+        db.set_setting(PUSH_PENDING_KEY, _json.dumps(raw, separators=(",", ":")))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def find_login_account(email: str) -> Optional[dict[str, Any]]:
     target = email.strip().lower()
     for acc in db.list_accounts():
@@ -141,10 +161,14 @@ def run_pipeline(cfg: dict[str, Any], email: str) -> dict[str, Any]:
             else:
                 try:
                     import sub2api
-                    if sub2api.push_account(email, reason="pipeline 完成"):
+                    r = sub2api.push_account(email, reason="pipeline 完成")
+                    if r:
                         log("[4/4] 已推送到 sub2api 分组")
+                    else:
+                        log("[4/4] sub2api 推送未生效（无分组配置或无 token）—— 不挂补推，请检查配置")
                 except Exception as exc:  # noqa: BLE001
-                    log(f"[4/4] sub2api 推送失败：{exc}")
+                    log(f"[4/4] sub2api 推送失败：{exc}（已挂自动补推队列）")
+                    mark_push_pending(email, cfg_id, exc)
         return {"ok": in_team, "email": email, "plan_type": u.get("plan_type", ""), "workspace_id": ws_now}
 
 
